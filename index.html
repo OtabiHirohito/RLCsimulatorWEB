@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="R・L・C・Dの接続を式で入力して、回路図と過渡応答をブラウザ上で計算・表示するシミュレータ。">
+<meta name="theme-color" content="#f5f7fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f141b" media="(prefers-color-scheme: dark)">
+<title>RLC回路 式入力シミュレータ</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="app">
+  <header class="app-header">
+    <div class="title-block">
+      <p class="eyebrow">Circuit Playground</p>
+      <h1>RLC回路 <span>式入力シミュレータ</span></h1>
+      <p class="sub">R・L・C・D（ダイオード）の接続を式で書くと、回路図と電源を入れたときの過渡応答をその場で表示します。</p>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <section class="card">
+        <div class="card-head">
+          <h2>回路の式</h2>
+          <button type="button" class="help" aria-label="回路の式の書き方" aria-describedby="help-circuit">?<span class="help-pop" id="help-circuit" role="tooltip">
+            <p><b>+</b> 直列、<b>|</b> 並列（<b>//</b> でも可）、<b>( )</b> でグループ化。並列は直列より先に結合します。</p>
+            <p><b>D</b> は左→右、<b>D'</b> は右→左が順方向のダイオードです。同じ種類を複数使うときは R1, R2 のように番号を付けてください。</p>
+          </span></button>
+        </div>
+        <input id="F" value="R+L+C" spellcheck="false" autocomplete="off" autocapitalize="characters" aria-label="回路の式">
+        <div id="err" role="alert"></div>
+        <div class="btns" id="pre"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>素子の値</h2>
+          <button type="button" class="help" aria-label="素子と電源の設定について" aria-describedby="help-values">?<span class="help-pop" id="help-values" role="tooltip">
+            <p>t=0 で電圧を印加します。方形波は ±V（デューティ50%固定）、パルスは 0〜V（デューティ設定可）です。</p>
+            <p>表示開始の空欄は 0、表示終了の空欄は自動です（開始だけ入れた場合は、その時点から自動幅）。C の初期電圧 v₀、L の初期電流 i₀ を設定できます。</p>
+            <p>ダイオードは Shockley モデル（Is・n・Rs）です。電流・電圧の向きは図の左から右です。</p>
+          </span></button>
+        </div>
+        <div id="params"></div>
+        <label class="field"><span>電源波形</span><select id="wf" aria-label="電源波形">
+          <option value="step">ステップ（直流）</option>
+          <option value="sin">正弦波</option>
+          <option value="square">方形波（±V）</option>
+          <option value="pulse">パルス（0〜V）</option>
+        </select></label>
+        <label class="field"><span>電圧</span><input id="V" type="number" value="5" step="any" inputmode="decimal"><em>V</em></label>
+        <div id="sinp" hidden>
+          <label class="field"><span>周波数</span><input id="fq" type="number" value="500" min="0" step="any" inputmode="decimal"><em>Hz</em></label>
+          <label class="field"><span>位相</span><input id="ph" type="number" value="0" step="any" inputmode="decimal"><em>°</em></label>
+        </div>
+        <div id="dutyp" hidden>
+          <label class="field"><span>デューティ</span><input id="duty" type="number" value="50" min="0" max="100" step="any" inputmode="decimal"><em>%</em></label>
+        </div>
+        <label class="field"><span>表示開始</span><input id="t0" type="number" placeholder="0" min="0" step="any" inputmode="decimal"><em>ms</em></label>
+        <label class="field"><span>表示終了</span><input id="tm" type="number" placeholder="自動" min="0" step="any" inputmode="decimal"><em>ms</em></label>
+      </section>
+    </aside>
+
+    <section class="content">
+      <section class="card">
+        <h2>回路図</h2>
+        <div id="dg"></div>
+      </section>
+      <section class="card">
+        <h2>過渡応答</h2>
+        <div class="chk" id="chk"></div>
+        <div class="wrap"><canvas id="cv" aria-label="過渡応答グラフ">お使いのブラウザは canvas に対応していません。</canvas><div id="tip" role="status"></div></div>
+      </section>
+      <section class="card">
+        <h2>回路の式</h2>
+        <div class="eq" id="eq"></div>
+      </section>
+    </section>
+  </div>
+
+  <footer class="app-footer">
+    <div class="footer-brand">
+      <span class="footer-mark">RLC<span>Sim</span></span>
+      <span class="footer-tagline">式で描く、過渡応答。</span>
+    </div>
+    <div class="footer-meta">
+      <span class="footer-credit">Created by 大度寛仁</span>
+      <nav class="footer-links" aria-label="関連リンク">
+        <a href="https://x.com/OtabiHirohito" target="_blank" rel="noopener noreferrer">X (Twitter)</a>
+        <a href="https://github.com/OtabiHirohito" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://otabihirohito.github.io/DonationDirectory/" target="_blank" rel="noopener noreferrer">Donation</a>
+      </nav>
+    </div>
+  </footer>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
