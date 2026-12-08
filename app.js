@@ -1,5 +1,5 @@
 /* =========================================================
-   RLC / ダイオード 過渡応答シミュレータ
+   RLC / ダイオード / FET 過渡応答シミュレータ
    ========================================================= */
 const $ = id => document.getElementById(id);
 const canvas = $('cv');
@@ -9,6 +9,7 @@ const tooltip = $('tip');
 const UNITS = { R: ['Ω', 1], L: ['mH', 1e-3], C: ['µF', 1e-6] };
 const DEFAULTS = { R: 10, L: 10, C: 100 };
 const DIODE_DEFAULTS = { Is: 1e-12, n: 1, rs: 0.1 };
+const FET_DEFAULTS = { fsw: 10e3, duty: 50, Ron: 0.05, Roff: 1e6 };
 const VT = 0.025852;
 const PRESETS = [
   'R+L+C',
@@ -20,15 +21,20 @@ const PRESETS = [
   'R+D',
   "R+D'",
   'R+C+D',
+  "M+(D'|(L+(C|R)))",
+  'L+(M|(D+(C|R)))',
 ];
 const STEP_COUNT = 3000;
-const MAX_WINDOW_STEPS = 12000;
+const MAX_WINDOW_STEPS = 60000;
+const NON_FET_MAX_WINDOW_STEPS = 12000;
+const SWITCH_STEPS_PER_PERIOD = 100;
 const NEWTON_MAX_ITERATIONS = 60;
 
 const state = {
   values: {},
   initial: {},
   diode: {},
+  fet: { ...FET_DEFAULTS },
   selected: new Set(),
   signals: [],
   tree: null,
@@ -63,7 +69,8 @@ const normalizeExpression = source => source
   .replace(/）/g, ')')
   .replace(/[’＇`′]/g, "'")
   .replace(/\s+/g, '')
-  .toUpperCase();
+  .toUpperCase()
+  .replace(/FET/g, 'M');
 
 function parseCircuit(source) {
   const text = normalizeExpression(source);
@@ -101,10 +108,10 @@ function parseCircuit(source) {
       return node;
     }
 
-    const match = /^[RLCD]\d*'?/.exec(text.slice(position));
+    const match = /^(?:[RLC]\d*|D\d*'?|M\d*)/.exec(text.slice(position));
     if (!match) {
       fail(position < text.length
-        ? '「' + text[position] + '」は使えません。R・L・C・D と + | ( ) を使ってください'
+        ? '「' + text[position] + '」は使えません。R・L・C・D・M と + | ( ) を使ってください'
         : '式が途中で終わっています');
     }
 
@@ -180,6 +187,20 @@ function drawElement(element, x, y) {
         + line(x + 32, center - 10, x + 32, center + 10)
         + `<polygon points="${x + 52},${center - 10} ${x + 52},${center + 10} ${x + 32},${center}" fill="currentColor" stroke="none"/>`
         + line(x + 52, center, x + 80, center);
+
+    return symbol + `<text x="${x + 40}" y="${y + 10}" text-anchor="middle" stroke="none" fill="currentColor" font-size="12">${element.id}</text>`;
+  }
+
+  if (element.kind === 'M') {
+    const left = x + 22;
+    const right = x + 58;
+    const symbol = line(x, center, left, center)
+      + `<circle cx="${left}" cy="${center}" r="2.5" fill="currentColor" stroke="none"/>`
+      + `<circle cx="${right}" cy="${center}" r="2.5" fill="currentColor" stroke="none"/>`
+      + line(left, center, right - 8, center - 9)
+      + line(x + 40, center - 16, x + 40, center - 8)
+      + line(x + 33, center - 16, x + 47, center - 16)
+      + line(right, center, x + 80, center);
 
     return symbol + `<text x="${x + 40}" y="${y + 10}" text-anchor="middle" stroke="none" fill="currentColor" font-size="12">${element.id}</text>`;
   }
@@ -313,19 +334,28 @@ function renderEquations() {
     if (element.kind === 'C') {
       return `<div>${element.id}: i = ${element.id}·dv/dt　（v(0) = ${state.initial[element.id] || 0} V）</div>`;
     }
+    if (element.kind === 'M') {
+      return `<div>${element.id}: PWMスイッチ（ON: v = Ron·i、OFF: v = Roff·i）</div>`;
+    }
     return `<div>${element.id}: i = Is·(exp(v/(n·Vt)) − 1)　（${element.direction < 0 ? '右→左' : '左→右'}が順方向、直列抵抗 Rs）</div>`;
   }).join('');
 
   const hasDiode = state.elements.some(element => element.kind === 'D');
-  const impedanceBlock = hasDiode
-    ? '<div>Z(s): ダイオードを含むため線形インピーダンスでは表せません（時間領域で Newton-Raphson 法により解析）</div>'
+  const hasFet = state.elements.some(element => element.kind === 'M');
+  const nonLinearParts = [hasDiode ? 'ダイオード' : '', hasFet ? 'FET' : ''].filter(Boolean).join('と');
+  const impedanceBlock = hasDiode || hasFet
+    ? `<div>Z(s): ${nonLinearParts}を含むため線形インピーダンスでは表せません（時間領域で解析）</div>`
     : `<div>Z(s) = ${impedance(state.tree)}</div>`;
+  const gateRelation = hasFet
+    ? `<div>ゲート: fsw = ${formatSI(state.fet.fsw, 'Hz')}、D = ${state.fet.duty}%（複数の M は同時駆動）</div>`
+    : '';
 
-  $('eq').innerHTML = '<div><b>素子の関係式</b></div>' + relations
+  $('eq').innerHTML = '<div><b>素子の関係式</b></div>' + relations + gateRelation
     + '<div><b>合成インピーダンス</b></div>' + impedanceBlock
     + '<div id="wfx"></div>'
     + '<div class="n">∥ は並列合成（Z₁∥Z₂ = Z₁Z₂/(Z₁+Z₂)）。直列は電流が共通で電圧が加算、並列は電圧が共通で電流が加算されます。初期値がある場合、ラプラス領域では C に v₀/s、L に −L·i₀ の電圧源が加わった形になります（V(s) = I/(sC) + v₀/s、V(s) = sL·I − L·i₀）。'
     + (hasDiode ? ' ダイオードは Is・n・Rs を用いた Shockley モデルで、向きは D が左→右、D′ が右→左の順方向です。' : '')
+    + (hasFet ? ' FET は PWM 駆動の2端子スイッチとして扱い、ON 時は Ron、OFF 時は Roff の抵抗で近似しています（ボディダイオードは含みません）。' : '')
     + '</div>';
 
   renderWaveformEquation();
@@ -334,6 +364,7 @@ function renderEquations() {
 function renderWaveformEquation() {
   const waveform = $('wf').value;
   const hasDiode = state.elements.some(element => element.kind === 'D');
+  const hasFet = state.elements.some(element => element.kind === 'M');
 
   let voltage;
   if (waveform === 'sin') {
@@ -346,8 +377,8 @@ function renderWaveformEquation() {
     voltage = '<div>V(s) = V/s　（ステップ入力）</div>';
   }
 
-  const current = hasDiode
-    ? '<div>I(s) = V(s) / Z(s)　（ダイオードが非線形のため、この関係は成り立ちません）</div>'
+  const current = hasDiode || hasFet
+    ? '<div>I(s) = V(s) / Z(s)　（非線形または時間可変のため、この関係は成り立ちません）</div>'
     : '<div>I(s) = V(s) / Z(s)　（初期値0のとき）</div>';
 
   const container = $('wfx');
@@ -463,6 +494,18 @@ function buildNetwork(tree) {
 
   const walk = (node, a, b) => {
     if (node.type === 'element') {
+      if (node.kind === 'M') {
+        elements.push({
+          kind: 'M',
+          id: node.id,
+          a,
+          b,
+          Ron: state.fet.Ron,
+          Roff: state.fet.Roff,
+        });
+        return;
+      }
+
       if (node.kind === 'D') {
         const parameters = diodeParameters(node.id);
         const Is = +parameters.Is;
@@ -535,15 +578,17 @@ function buildNetwork(tree) {
   return { elements, nodeCount };
 }
 
-function runLinearSimulation({ elements, N, h, nodeCount, source, sourceIndex }) {
+function runLinearSimulation({ elements, N, h, nodeCount, source, sourceIndex, gate }) {
   const size = nodeCount + 1;
   const t = new Float64Array(N + 1);
   const signals = createSignalBuffers(elements, N);
 
-  const buildInverse = backwardEuler => {
+  const buildInverse = (backwardEuler, fetOn) => {
     const matrix = createMatrix(size);
     elements.forEach(element => {
-      element.g = companionConductance(element, backwardEuler, h);
+      element.g = element.kind === 'M'
+        ? (fetOn ? 1 / element.Ron : 1 / element.Roff)
+        : companionConductance(element, backwardEuler, h);
       stamp(matrix, element.a, element.b, element.g);
     });
     matrix[0][sourceIndex] = 1;
@@ -551,17 +596,31 @@ function runLinearSimulation({ elements, N, h, nodeCount, source, sourceIndex })
     return invertMatrix(matrix);
   };
 
-  let inverse = buildInverse(true);
+  let inverseOn = buildInverse(true, true);
+  let inverseOff = buildInverse(true, false);
 
   for (let step = 1; step <= N; step += 1) {
-    if (step === 2) inverse = buildInverse(false);
+    if (step === 2) {
+      inverseOn = buildInverse(false, true);
+      inverseOff = buildInverse(false, false);
+    }
+
     t[step] = step * h;
+    const backwardEuler = step === 1;
+    const fetOn = gate ? gate.sample(t[step]) : false;
+    const inverse = fetOn ? inverseOn : inverseOff;
     const sourceValue = source.sample(t[step]);
     const rhs = new Array(size).fill(0);
     rhs[sourceIndex] = sourceValue;
 
     elements.forEach(element => {
-      element.j = companionCurrent(element, step);
+      if (element.kind === 'M') {
+        element.g = fetOn ? 1 / element.Ron : 1 / element.Roff;
+        element.j = 0;
+      } else {
+        element.g = companionConductance(element, backwardEuler, h);
+        element.j = companionCurrent(element, step);
+      }
       addCurrentSource(rhs, element.a, element.b, element.j);
     });
 
@@ -582,7 +641,7 @@ function runLinearSimulation({ elements, N, h, nodeCount, source, sourceIndex })
   return { t, signals };
 }
 
-function runNonlinearSimulation({ elements, N, h, nodeCount, source, sourceIndex }) {
+function runNonlinearSimulation({ elements, N, h, nodeCount, source, sourceIndex, gate }) {
   const size = nodeCount + 1;
   const t = new Float64Array(N + 1);
   const signals = createSignalBuffers(elements, N);
@@ -591,6 +650,7 @@ function runNonlinearSimulation({ elements, N, h, nodeCount, source, sourceIndex
   for (let step = 1; step <= N; step += 1) {
     t[step] = step * h;
     const backwardEuler = step === 1;
+    const fetOn = gate ? gate.sample(t[step]) : false;
     const sourceValue = source.sample(t[step]);
     let solution = previous;
     let converged = false;
@@ -617,6 +677,13 @@ function runNonlinearSimulation({ elements, N, h, nodeCount, source, sourceIndex
           stamp(matrix, element.p, element.internal, 1 / element.rs);
           stamp(matrix, element.internal, element.q, element.gd);
           addCurrentSource(rhs, element.internal, element.q, element.ieq);
+          return;
+        }
+
+        if (element.kind === 'M') {
+          element.g = fetOn ? 1 / element.Ron : 1 / element.Roff;
+          element.j = 0;
+          stamp(matrix, element.a, element.b, element.g);
           return;
         }
 
@@ -654,7 +721,7 @@ function runNonlinearSimulation({ elements, N, h, nodeCount, source, sourceIndex
     }
 
     if (!converged) {
-      throw new Error('ダイオード回路の計算が収束しませんでした。Rs を大きくするか、電圧・素子値を確認してください');
+      throw new Error('非線形回路の計算が収束しませんでした。Rs を大きくするか、電圧・素子値・FET の設定を確認してください');
     }
 
     previous = solution;
@@ -732,6 +799,23 @@ function makeSource(waveform, amplitude, frequency, phaseDegrees, dutyPercent) {
   };
 }
 
+function makeGate(frequency, dutyPercent) {
+  const period = 1 / frequency;
+  const duty = clamp(dutyPercent, 0, 100) / 100;
+
+  return {
+    frequency,
+    duty,
+    sample(t) {
+      if (duty <= 0) return false;
+      if (duty >= 1) return true;
+      const cycles = t / period;
+      const phase = ((cycles % 1) + 1) % 1;
+      return phase < duty;
+    },
+  };
+}
+
 function resolveTimeRange(periodic, frequency, automaticSpan) {
   const start = Math.max(0, valueOf('t0') * 1e-3);
   let end = valueOf('tm') * 1e-3;
@@ -761,8 +845,20 @@ function simulate() {
     valueOf('duty', 50),
   );
 
+  const hasFetElement = state.elements.some(element => element.kind === 'M');
+  if (hasFetElement) {
+    const { fsw, duty, Ron, Roff } = state.fet;
+    if (!(fsw > 0)) throw new Error('FET のスイッチング周波数は0より大きい値にしてください');
+    if (!(duty >= 0 && duty <= 100)) throw new Error('FET のデューティは0〜100%で指定してください');
+    if (!(Ron > 0)) throw new Error('FET の Ron は0より大きい値にしてください');
+    if (!(Roff > 0)) throw new Error('FET の Roff は0より大きい値にしてください');
+    if (!(Roff > Ron)) throw new Error('FET の Roff は Ron より大きくしてください');
+  }
+
   const { elements, nodeCount } = buildNetwork(state.tree);
   const hasDiode = elements.some(element => element.kind === 'D');
+  const hasFet = elements.some(element => element.kind === 'M');
+  const gate = hasFet ? makeGate(state.fet.fsw, state.fet.duty) : null;
 
   let resistance = 0;
   let inductance = 0;
@@ -772,23 +868,34 @@ function simulate() {
     else if (element.kind === 'L') inductance += element.value;
     else if (element.kind === 'C') capacitance += element.value;
     else if (element.kind === 'D') resistance += element.rs;
+    else if (element.kind === 'M') resistance += element.Ron;
   });
 
   const timeCandidates = [];
   if (inductance && capacitance) timeCandidates.push(Math.sqrt(inductance * capacitance));
   if (resistance && capacitance) timeCandidates.push(resistance * capacitance);
   if (resistance && inductance) timeCandidates.push(inductance / resistance);
-  const automaticSpan = 10 * (timeCandidates.length ? Math.max(...timeCandidates) : 1e-3);
+  const circuitSpan = 10 * (timeCandidates.length ? Math.max(...timeCandidates) : 1e-3);
+  const automaticSpan = hasFet
+    ? Math.min(circuitSpan, 200 / state.fet.fsw)
+    : circuitSpan;
 
-  const { start, end } = resolveTimeRange(source.periodic, frequency, automaticSpan);
-  const steps = clamp(
+  const periodicSpan = source.periodic || hasFet;
+  const periodicFrequency = hasFet ? state.fet.fsw : frequency;
+  const { start, end } = resolveTimeRange(periodicSpan, periodicFrequency, automaticSpan);
+  const stepLimit = hasFet ? MAX_WINDOW_STEPS : NON_FET_MAX_WINDOW_STEPS;
+  const baseSteps = clamp(
     Math.ceil(STEP_COUNT * end / Math.max(end - start, end * 1e-9)),
     STEP_COUNT,
-    MAX_WINDOW_STEPS,
+    stepLimit,
   );
+  const switchingSteps = hasFet
+    ? Math.ceil(end * state.fet.fsw * SWITCH_STEPS_PER_PERIOD)
+    : 0;
+  const steps = clamp(Math.max(baseSteps, switchingSteps), STEP_COUNT, stepLimit);
   const h = end / steps;
   const sourceIndex = nodeCount;
-  const common = { elements, N: steps, h, nodeCount, source, sourceIndex };
+  const common = { elements, N: steps, h, nodeCount, source, sourceIndex, gate };
   const { t, signals } = hasDiode ? runNonlinearSimulation(common) : runLinearSimulation(common);
 
   finalizeSignals(elements, signals, source);
@@ -1035,13 +1142,15 @@ function drawChart() {
 
 /* ---------- UI ---------- */
 function buildControls() {
-  $('params').innerHTML = state.elements.map(element => {
+  const elementControls = state.elements.map(element => {
     if (element.kind === 'D') {
       const parameters = diodeParameters(element.id);
       return `<label class="field"><span>Is(${element.id})</span><input data-diode="${element.id}" data-field="Is" type="number" step="any" min="0" inputmode="decimal" value="${parameters.Is}"><em>A</em></label>`
         + `<label class="field"><span>n(${element.id})</span><input data-diode="${element.id}" data-field="n" type="number" step="any" min="0" inputmode="decimal" value="${parameters.n}"><em>—</em></label>`
         + `<label class="field"><span>Rs(${element.id})</span><input data-diode="${element.id}" data-field="rs" type="number" step="any" min="0" inputmode="decimal" value="${parameters.rs}"><em>Ω</em></label>`;
     }
+
+    if (element.kind === 'M') return '';
 
     if (state.values[element.id] === undefined) {
       state.values[element.id] = DEFAULTS[element.kind];
@@ -1061,6 +1170,18 @@ function buildControls() {
         ? ''
         : `<label class="field"><span>${initialLabel}(${element.id})</span><input data-initial="${element.id}" type="number" step="any" inputmode="decimal" value="${initial}"><em>${initialUnit}</em></label>`);
   }).join('');
+
+  const hasFet = state.elements.some(element => element.kind === 'M');
+  const fetControls = hasFet ? (
+    `<label class="field"><span>周波数</span><input data-fet="fsw" data-scale="1000" type="number" step="any" min="0" inputmode="decimal" value="${state.fet.fsw / 1000}"><em>kHz</em></label>`
+    + `<label class="field"><span>デューティ</span><input data-fet="duty" data-scale="1" type="number" step="any" min="0" max="100" inputmode="decimal" value="${state.fet.duty}"><em>%</em></label>`
+    + `<label class="field"><span>Ron</span><input data-fet="Ron" data-scale="1" type="number" step="any" min="0" inputmode="decimal" value="${state.fet.Ron}"><em>Ω</em></label>`
+    + `<label class="field"><span>Roff</span><input data-fet="Roff" data-scale="1000000" type="number" step="any" min="0" inputmode="decimal" value="${state.fet.Roff / 1e6}"><em>MΩ</em></label>`
+  ) : '';
+
+  $('params').innerHTML = elementControls;
+  $('fetParams').innerHTML = fetControls;
+  $('fetCard').hidden = !hasFet;
 
   state.signals = [
     { key: 'is', label: 'i(電源)', unit: 'A', axis: 'i' },
@@ -1126,17 +1247,23 @@ $('pre').addEventListener('click', event => {
   refresh();
 });
 
-$('params').addEventListener('input', event => {
+function handleParameterInput(event) {
   const data = event.target.dataset;
   if (data.initial !== undefined) {
     state.initial[data.initial] = numberFrom(event.target);
   } else if (data.diode !== undefined) {
     diodeParameters(data.diode)[data.field] = numberFrom(event.target);
+  } else if (data.fet !== undefined) {
+    const scale = +data.scale || 1;
+    state.fet[data.fet] = numberFrom(event.target) * scale;
   } else if (data.value !== undefined) {
     state.values[data.value] = numberFrom(event.target);
   }
   refresh();
-});
+}
+
+$('params').addEventListener('input', handleParameterInput);
+$('fetParams').addEventListener('input', handleParameterInput);
 
 $('chk').addEventListener('change', event => {
   const key = event.target.dataset.key;

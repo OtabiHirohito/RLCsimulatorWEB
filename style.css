@@ -157,6 +157,10 @@ h1 span {
   box-shadow: var(--shadow);
 }
 
+.card[hidden] {
+  display: none;
+}
+
 .card h2 {
   display: flex;
   align-items: center;
