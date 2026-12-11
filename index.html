@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="R・L・C・D・M（FET）の接続を式で入力して、回路図と過渡応答をブラウザ上で計算・表示するシミュレータ。">
+<meta name="description" content="R・L・C・D・M（FET）・トランスの接続を式で入力して、回路図と過渡応答をブラウザ上で計算・表示するシミュレータ。トランスは一次・二次モードと結合インダクタ（オートトランス）モードに対応。">
 <meta name="theme-color" content="#f5f7fb" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0f141b" media="(prefers-color-scheme: dark)">
 <title>RLC回路 式入力シミュレータ</title>
@@ -15,7 +15,7 @@
     <div class="title-block">
       <p class="eyebrow">Circuit Playground</p>
       <h1>RLC回路 <span>式入力シミュレータ</span></h1>
-      <p class="sub">R・L・C・D（ダイオード）・M（FET）の接続を式で書くと、回路図と電源を入れたときの過渡応答をその場で表示します。</p>
+      <p class="sub">R・L・C・D（ダイオード）・M（FET）・トランスの接続を式で書くと、回路図と電源を入れたときの<span class="nowrap">過渡応答を</span>その場で表示します。<br>トランスは一次・二次モードと結合インダクタ（オートトランス）モードに対応しています。</p>
     </div>
   </header>
 
@@ -28,9 +28,20 @@
             <p><b>+</b> 直列、<b>|</b> 並列（<b>//</b> でも可）、<b>( )</b> でグループ化。並列は直列より先に結合します。</p>
             <p><b>D</b> は左→右、<b>D'</b> は右→左が順方向のダイオードです。<b>M</b>（<b>FET</b> と書いても可）は PWM 駆動の FET スイッチ（ON: Ron、OFF: Roff）です。</p>
             <p>同じ種類を複数使うときは R1, M1 のように番号を付けてください。複数の M は同じゲート信号で駆動します。</p>
+            <p><b>トランス（一次・二次）</b>では、一次側の式（電源が駆動する側）と二次側の式（巻線と負荷の側）を分けて書きます。二次側は <code>L2|R</code> のように、巻線と負荷が並列になるよう書くと閉回路になります。一次側と二次側で同じ素子名は使えません。</p>
           </span></button>
         </div>
-        <input id="F" value="R+L+C" spellcheck="false" autocomplete="off" autocapitalize="characters" aria-label="回路の式">
+        <div class="mode-switch" role="radiogroup" aria-label="回路モード">
+          <label><input type="radio" name="mode" value="single" checked> 単一回路</label>
+          <label><input type="radio" name="mode" value="transformer"> トランス（一次・二次）</label>
+        </div>
+        <div id="singleExpr">
+          <input id="F" value="R+L+C" spellcheck="false" autocomplete="off" autocapitalize="characters" aria-label="回路の式">
+        </div>
+        <div id="dualExpr" hidden>
+          <label class="expr-field"><span>一次側の式</span><input id="Fp" value="L1" spellcheck="false" autocomplete="off" autocapitalize="characters" aria-label="一次側の式"></label>
+          <label class="expr-field"><span>二次側の式</span><input id="Fs" value="L2|R" spellcheck="false" autocomplete="off" autocapitalize="characters" aria-label="二次側の式"></label>
+        </div>
         <div id="err" role="alert"></div>
         <div class="btns" id="pre"></div>
       </section>
@@ -58,17 +69,32 @@
         <div id="fetParams"></div>
       </section>
 
+      <section class="card" id="transformerCard" hidden>
+        <div class="card-head">
+          <h2 id="transformerTitle">結合インダクタ（オートトランス）</h2>
+          <button type="button" class="help" aria-label="トランスの設定について" aria-describedby="help-transformer">?<span class="help-pop" id="help-transformer" role="tooltip">
+            <p><b>トランス（一次・二次）</b>では、一次側の式の L と二次側の式の L を1つずつ選び、磁気結合させます。一次側は電源が駆動し、二次側は巻線と負荷で閉回路を作ります（例: 一次 <code>L1</code>、二次 <code>L2|R</code>）。</p>
+            <p><b>結合インダクタ（オートトランス）</b>は、単一の式の中の2つの L を結合する非絶縁の簡易モデルです。一次・二次が共通グランドになります。</p>
+            <p>L1 = Lm、L2 = n²·Lm、相互インダクタンス M = k·√(L1·L2) として解析します。k は 0 以上 1 未満で指定してください（k=1 は計算できません）。</p>
+            <p>極性は、各巻線の式の左側（a 側）をドット端子とみなしたときの同相／逆相です。一次・二次モードでは図の巻線にドットを表示します。</p>
+            <p>一次・二次モードの二次側は、差動動作に影響しない高抵抗で内部接地しています。完全な浮遊容量・絶縁耐圧まではモデル化しません。</p>
+          </span></button>
+        </div>
+        <div id="transformerParams"></div>
+      </section>
+
       <section class="card">
         <div class="card-head">
           <h2>電源</h2>
           <button type="button" class="help" aria-label="電源の設定について" aria-describedby="help-source">?<span class="help-pop" id="help-source" role="tooltip">
-            <p>t=0 で電圧を印加します。方形波は ±V（デューティ50%固定）、パルスは 0〜V（デューティ設定可）です。</p>
-            <p>正弦波・方形波・パルスでは周波数と位相を設定できます。FET のゲート信号は電源波形とは独立です。</p>
+            <p>t=0 で電圧を印加します。方形波は ±V（デューティ50%固定）、パルスは 0〜V（デューティ設定可）です。全波整流正弦波は |sin|（0〜V）で、全波整流後の波形をそのまま電源として与えます。</p>
+            <p>正弦波・全波整流正弦波・方形波・パルスでは周波数と位相を設定できます。FET のゲート信号は電源波形とは独立です。</p>
           </span></button>
         </div>
         <label class="field"><span>電源波形</span><select id="wf" aria-label="電源波形">
           <option value="step">ステップ（直流）</option>
           <option value="sin">正弦波</option>
+          <option value="fullwave">全波整流正弦波（|sin|）</option>
           <option value="square">方形波（±V）</option>
           <option value="pulse">パルス（0〜V）</option>
         </select></label>

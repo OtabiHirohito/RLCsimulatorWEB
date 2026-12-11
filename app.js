@@ -10,6 +10,7 @@ const UNITS = { R: ['Ω', 1], L: ['mH', 1e-3], C: ['µF', 1e-6] };
 const DEFAULTS = { R: 10, L: 10, C: 100 };
 const DIODE_DEFAULTS = { Is: 1e-12, n: 1, rs: 0.1 };
 const FET_DEFAULTS = { fsw: 10e3, duty: 50, Ron: 0.05, Roff: 1e6 };
+const TRANSFORMER_DEFAULTS = { n: 1, Lm: 10, k: 0.98, r1: 0.1, r2: 0.1, dot: 1 };
 const VT = 0.025852;
 const PRESETS = [
   'R+L+C',
@@ -24,20 +25,55 @@ const PRESETS = [
   "M+(D'|(L+(C|R)))",
   'L+(M|(D+(C|R)))',
 ];
+const TRANSFORMER_PRESETS = [
+  {
+    label: 'トランス（同相）',
+    primary: 'L1',
+    secondary: 'L2|R',
+    values: { R: 1000 },
+    source: { waveform: 'sin', voltage: 10, frequency: 1000, phase: 0 },
+    transformer: { a: 'L1', b: 'L2', n: 2, Lm: 1000, k: 0.999, r1: 0.1, r2: 0.1, dot: 1 },
+  },
+  {
+    label: 'トランス（降圧）',
+    primary: 'L1',
+    secondary: 'L2|R',
+    values: { R: 1000 },
+    source: { waveform: 'sin', voltage: 10, frequency: 1000, phase: 0 },
+    transformer: { a: 'L1', b: 'L2', n: 0.5, Lm: 1000, k: 0.999, r1: 0.1, r2: 0.1, dot: 1 },
+  },
+  {
+    label: 'トランス（逆相）',
+    primary: 'L1',
+    secondary: 'L2|R',
+    values: { R: 1000 },
+    source: { waveform: 'sin', voltage: 10, frequency: 1000, phase: 0 },
+    transformer: { a: 'L1', b: 'L2', n: 2, Lm: 1000, k: 0.999, r1: 0.1, r2: 0.1, dot: -1 },
+  },
+];
 const STEP_COUNT = 3000;
 const MAX_WINDOW_STEPS = 60000;
 const NON_FET_MAX_WINDOW_STEPS = 12000;
 const SWITCH_STEPS_PER_PERIOD = 100;
 const NEWTON_MAX_ITERATIONS = 60;
 
+let nextTransformerUid = 0;
+
 const state = {
+  mode: 'single',
   values: {},
   initial: {},
   diode: {},
   fet: { ...FET_DEFAULTS },
+  transformers: [],
+  transformer: null,
   selected: new Set(),
   signals: [],
   tree: null,
+  primaryTree: null,
+  secondaryTree: null,
+  primaryElements: [],
+  secondaryElements: [],
   elements: [],
   elementKey: '',
   result: null,
@@ -59,6 +95,94 @@ const diodeParameters = id => state.diode[id] || (state.diode[id] = { ...DIODE_D
 const cssVar = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 const signalBuffer = (type, id) => type + ':' + id;
+
+/* ---------- トランス（結合インダクタ / 一次・二次） ---------- */
+const activeTransformers = () => (
+  state.mode === 'transformer'
+    ? (state.transformer ? [state.transformer] : [])
+    : state.transformers
+);
+
+const isTransformerWinding = id => activeTransformers().some(
+  transformer => transformer.a === id || transformer.b === id,
+);
+
+const findTransformer = uid => activeTransformers().find(
+  transformer => transformer.uid === uid,
+) || null;
+
+function normalizeTransformerMode() {
+  const primaryL = new Set(
+    state.primaryElements.filter(element => element.kind === 'L').map(element => element.id),
+  );
+  const secondaryL = new Set(
+    state.secondaryElements.filter(element => element.kind === 'L').map(element => element.id),
+  );
+
+  if (!state.transformer) {
+    if (primaryL.size && secondaryL.size) {
+      state.transformer = {
+        uid: ++nextTransformerUid,
+        a: [...primaryL][0],
+        b: [...secondaryL][0],
+        ...TRANSFORMER_DEFAULTS,
+      };
+    }
+    return;
+  }
+
+  if (!primaryL.has(state.transformer.a)) {
+    state.transformer.a = primaryL.size ? [...primaryL][0] : '';
+  }
+  if (!secondaryL.has(state.transformer.b)) {
+    state.transformer.b = secondaryL.size ? [...secondaryL][0] : '';
+  }
+  if (!primaryL.has(state.transformer.a) || !secondaryL.has(state.transformer.b)) {
+    state.transformer = null;
+  }
+}
+
+function normalizeTransformers() {
+  if (state.mode === 'transformer') {
+    normalizeTransformerMode();
+    return;
+  }
+
+  const lIds = new Set(
+    state.elements.filter(element => element.kind === 'L').map(element => element.id),
+  );
+  const used = new Set();
+  state.transformers = state.transformers.filter(transformer => {
+    if (!lIds.has(transformer.a) || !lIds.has(transformer.b) || transformer.a === transformer.b) {
+      return false;
+    }
+    if (used.has(transformer.a) || used.has(transformer.b)) return false;
+    used.add(transformer.a);
+    used.add(transformer.b);
+    return true;
+  });
+}
+
+function applyTransformerValues() {
+  activeTransformers().forEach(transformer => {
+    state.values[transformer.a] = transformer.Lm;
+    state.values[transformer.b] = transformer.n * transformer.n * transformer.Lm;
+  });
+}
+
+function validateTransformers() {
+  activeTransformers().forEach(transformer => {
+    if (!(transformer.n > 0)) {
+      throw new Error('トランスの巻数比 n は0より大きい値にしてください');
+    }
+    if (!(transformer.Lm > 0)) {
+      throw new Error('トランスの Lm は0より大きい値にしてください');
+    }
+    if (!(transformer.k >= 0 && transformer.k < 1)) {
+      throw new Error('トランスの結合係数 k は0以上1未満で指定してください');
+    }
+  });
+}
 
 /* ---------- 式の解析 ---------- */
 const normalizeExpression = source => source
@@ -175,6 +299,7 @@ const line = (x1, y1, x2, y2) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y
 
 function drawElement(element, x, y) {
   const center = y + element.ty;
+  element.pos = { x, y, center };
 
   if (element.kind === 'D') {
     const forward = element.direction > 0;
@@ -275,10 +400,103 @@ function sourceGlyph(waveform, x, y) {
     return `<circle cx="${x}" cy="${y}" r="15" fill="var(--card)" stroke="none"/>`
       + `<path d="M${x - 9} ${y + 5} h3 v-9 h5 v9 h5 v-9 h5"/>`;
   }
+  if (waveform === 'fullwave') {
+    return `<circle cx="${x}" cy="${y}" r="15" fill="var(--card)" stroke="none"/>`
+      + `<path d="M${x - 9} ${y + 4}${' q2.25 -8 4.5 0'.repeat(4)}"/>`;
+  }
   return '';
 }
 
+function renderTransformerDiagram() {
+  if (!state.primaryTree || !state.secondaryTree) return;
+
+  const transformer = state.transformer;
+  const waveform = $('wf').value;
+  const periodic = waveform !== 'step';
+  const sourceX = 96;
+  const nodeX = 136;
+  const nodeY = 16;
+
+  layoutNode(state.primaryTree);
+  layoutNode(state.secondaryTree);
+
+  const primaryTop = nodeY + state.primaryTree.ty;
+  const primaryBottom = nodeY + state.primaryTree.height + 30;
+  const primaryCenter = (primaryTop + primaryBottom) / 2;
+  const primaryWidth = nodeX + state.primaryTree.width + 40;
+  const primaryHeight = primaryBottom + 16;
+
+  const secondaryOffset = 0;
+  const secondaryX = primaryWidth + 110;
+  const secondaryWidth = state.secondaryTree.width;
+  const secondaryBottom = nodeY + secondaryOffset + state.secondaryTree.height;
+  const totalWidth = secondaryX + secondaryWidth + 24;
+  const totalHeight = Math.max(primaryHeight, secondaryBottom + 30) + 40;
+
+  const wires = line(sourceX, primaryTop, nodeX, primaryTop)
+    + line(nodeX + state.primaryTree.width, primaryTop, nodeX + state.primaryTree.width + 20, primaryTop)
+    + line(nodeX + state.primaryTree.width + 20, primaryTop, nodeX + state.primaryTree.width + 20, primaryBottom)
+    + line(nodeX + state.primaryTree.width + 20, primaryBottom, sourceX, primaryBottom)
+    + line(sourceX, primaryTop, sourceX, primaryCenter - 16)
+    + line(sourceX, primaryCenter + 16, sourceX, primaryBottom);
+
+  const source = `<circle cx="${sourceX}" cy="${primaryCenter}" r="16" fill="none"/>`
+    + `<text x="${sourceX}" y="${primaryCenter - 3}" text-anchor="middle" stroke="none" fill="currentColor" font-size="13">+</text>`
+    + `<text x="${sourceX}" y="${primaryCenter + 12}" text-anchor="middle" stroke="none" fill="currentColor" font-size="13">−</text>`
+    + `<text x="${sourceX - 22}" y="${primaryCenter + 4}" text-anchor="end" stroke="none" fill="currentColor" font-size="12">${$('V').value}V${periodic ? ' ' + $('fq').value + 'Hz' : ''}</text>`;
+
+  const primarySvg = wires + source + sourceGlyph(waveform, sourceX, primaryCenter)
+    + drawNode(state.primaryTree, nodeX, nodeY);
+  const secondarySvg = drawNode(state.secondaryTree, secondaryX, nodeY + secondaryOffset);
+
+  const primaryLabel = `<text x="${(sourceX + nodeX + state.primaryTree.width) / 2}" y="${primaryBottom + 20}" text-anchor="middle" stroke="none" fill="var(--mut)" font-size="11">一次側（電源）</text>`;
+  const secondaryLabel = `<text x="${secondaryX + secondaryWidth / 2}" y="${secondaryBottom + 20}" text-anchor="middle" stroke="none" fill="var(--mut)" font-size="11">二次側（負荷）</text>`;
+
+  let coupling = '';
+  let legend = '';
+  if (transformer) {
+    const primaryWinding = state.primaryElements.find(element => element.id === transformer.a);
+    const secondaryWinding = state.secondaryElements.find(element => element.id === transformer.b);
+    if (primaryWinding && primaryWinding.pos && secondaryWinding && secondaryWinding.pos) {
+      const x1 = primaryWinding.pos.x + 80;
+      const y1 = primaryWinding.pos.center;
+      const x2 = secondaryWinding.pos.x;
+      const y2 = secondaryWinding.pos.center;
+      const midpointX = (x1 + x2) / 2;
+      const midpointY = (y1 + y2) / 2;
+      const polarity = transformer.dot < 0 ? '逆相' : '同相';
+      const primaryDotX = primaryWinding.pos.x + 8;
+      const secondaryDotX = transformer.dot < 0
+        ? secondaryWinding.pos.x + 72
+        : secondaryWinding.pos.x + 8;
+      const highlight = winding => (
+        `<rect x="${winding.pos.x + 2}" y="${winding.pos.center - 20}" width="76" height="40" rx="8" fill="none" stroke="var(--ac)" stroke-width="1.5" stroke-dasharray="5 4"/>`
+      );
+
+      coupling = highlight(primaryWinding) + highlight(secondaryWinding)
+        + `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="var(--ac)" stroke-width="1.5" stroke-dasharray="6 5"/>`
+        + `<circle cx="${primaryDotX}" cy="${y1}" r="3" fill="var(--ac)" stroke="none"/>`
+        + `<circle cx="${secondaryDotX}" cy="${y2}" r="3" fill="var(--ac)" stroke="none"/>`
+        + `<rect x="${midpointX - 26}" y="${midpointY - 13}" width="52" height="26" rx="6" fill="var(--card)" stroke="var(--ac)" stroke-width="1.5"/>`
+        + `<text x="${midpointX}" y="${midpointY + 4}" text-anchor="middle" stroke="none" fill="var(--ac)" font-size="12" font-weight="700">T1</text>`
+        + `<text x="${midpointX}" y="${midpointY - 22}" text-anchor="middle" stroke="none" fill="var(--ac)" font-size="12">${polarity} n=${transformer.n} k=${transformer.k}</text>`;
+
+      legend = `<text x="${totalWidth / 2}" y="${totalHeight - 10}" text-anchor="middle" stroke="none" fill="currentColor" font-size="11">T1: ${transformer.a}（一次）– ${transformer.b}（二次）　n=${transformer.n}　k=${transformer.k}　${polarity}</text>`;
+    }
+  }
+
+  $('dg').innerHTML = `<svg viewBox="0 0 ${totalWidth} ${totalHeight}" style="max-width:${totalWidth}px" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">`
+    + primarySvg + secondarySvg + primaryLabel + secondaryLabel + coupling + legend
+    + '</svg>';
+
+  renderEquations();
+}
+
 function renderDiagram() {
+  if (state.mode === 'transformer') {
+    renderTransformerDiagram();
+    return;
+  }
   if (!state.tree) return;
 
   layoutNode(state.tree);
@@ -342,20 +560,45 @@ function renderEquations() {
 
   const hasDiode = state.elements.some(element => element.kind === 'D');
   const hasFet = state.elements.some(element => element.kind === 'M');
-  const nonLinearParts = [hasDiode ? 'ダイオード' : '', hasFet ? 'FET' : ''].filter(Boolean).join('と');
-  const impedanceBlock = hasDiode || hasFet
-    ? `<div>Z(s): ${nonLinearParts}を含むため線形インピーダンスでは表せません（時間領域で解析）</div>`
+  const transformerMode = state.mode === 'transformer';
+  const transformerList = activeTransformers();
+  const hasTransformer = transformerList.length > 0;
+  const nonLinearParts = [
+    hasDiode ? 'ダイオード' : '',
+    hasFet ? 'FET' : '',
+    hasTransformer ? (transformerMode ? 'トランス' : '結合インダクタ') : '',
+  ].filter(Boolean).join('と');
+  const impedanceBlock = hasDiode || hasFet || hasTransformer
+    ? `<div>Z(s): ${nonLinearParts}を含むため、この式のままでは合成インピーダンスで表せません（時間領域で解析）</div>`
     : `<div>Z(s) = ${impedance(state.tree)}</div>`;
   const gateRelation = hasFet
     ? `<div>ゲート: fsw = ${formatSI(state.fet.fsw, 'Hz')}、D = ${state.fet.duty}%（複数の M は同時駆動）</div>`
     : '';
+  const transformerBlock = hasTransformer
+    ? '<div><b>' + (transformerMode ? 'トランス（一次・二次）' : '結合インダクタ（オートトランス）') + '</b></div>'
+      + transformerList.map(transformer => {
+        const L1 = transformer.Lm;
+        const L2 = transformer.n * transformer.n * L1;
+        const M = transformer.k * Math.sqrt(L1 * L2);
+        const heading = transformerMode
+          ? `一次 ${transformer.a} / 二次 ${transformer.b}`
+          : `${transformer.a}–${transformer.b}`;
+        return `<div>${heading}: n = ${transformer.n}、L1 = ${L1} mH、L2 = ${L2} mH、M = ${+M.toPrecision(4)} mH、k = ${transformer.k}、R1 = ${transformer.r1} Ω、R2 = ${transformer.r2} Ω、${transformer.dot < 0 ? '逆相' : '同相'}</div>`
+          + '<div>v₁ = L1·di₁/dt + M·di₂/dt、v₂ = M·di₁/dt + L2·di₂/dt</div>';
+      }).join('')
+    : '';
 
-  $('eq').innerHTML = '<div><b>素子の関係式</b></div>' + relations + gateRelation
+  $('eq').innerHTML = '<div><b>素子の関係式</b></div>' + relations + gateRelation + transformerBlock
     + '<div><b>合成インピーダンス</b></div>' + impedanceBlock
     + '<div id="wfx"></div>'
     + '<div class="n">∥ は並列合成（Z₁∥Z₂ = Z₁Z₂/(Z₁+Z₂)）。直列は電流が共通で電圧が加算、並列は電圧が共通で電流が加算されます。初期値がある場合、ラプラス領域では C に v₀/s、L に −L·i₀ の電圧源が加わった形になります（V(s) = I/(sC) + v₀/s、V(s) = sL·I − L·i₀）。'
     + (hasDiode ? ' ダイオードは Is・n・Rs を用いた Shockley モデルで、向きは D が左→右、D′ が右→左の順方向です。' : '')
     + (hasFet ? ' FET は PWM 駆動の2端子スイッチとして扱い、ON 時は Ron、OFF 時は Roff の抵抗で近似しています（ボディダイオードは含みません）。' : '')
+    + (hasTransformer
+      ? (transformerMode
+        ? ' 一次側と二次側を磁気結合した2巻線トランスとして扱い、L1 = Lm、L2 = n²·Lm、M = k·√(L1L2) で解析します。二次側は内部の高抵抗基準（表示なし）で接地しているため、差動動作は絶縁として扱えます。'
+        : ' 結合インダクタ（オートトランス）として2つの L を磁気結合し、L1 = Lm、L2 = n²·Lm、M = k·√(L1L2) で解析します（非絶縁）。')
+      : '')
     + '</div>';
 
   renderWaveformEquation();
@@ -369,6 +612,8 @@ function renderWaveformEquation() {
   let voltage;
   if (waveform === 'sin') {
     voltage = '<div>V(s) = V·(s·sinφ + ω·cosφ)/(s²+ω²)　（V·sin(ωt+φ) のラプラス変換）</div>';
+  } else if (waveform === 'fullwave') {
+    voltage = '<div>V(s) = V·ω/(s²+ω²)·coth(πs/(2ω))　（V·|sin(ωt+φ)| のラプラス変換、位相0のとき）</div>';
   } else if (waveform === 'square') {
     voltage = '<div>V(s) = (V/s)·tanh(sT/4)　（振幅 ±V、周期 T = 1/f の方形波、位相0のとき）</div>';
   } else if (waveform === 'pulse') {
@@ -460,6 +705,80 @@ function addCurrentSource(rhs, a, b, current) {
   if (b > 0) rhs[b - 1] += current;
 }
 
+/* ---------- 結合インダクタの2ポートスタンプ ---------- */
+function stampCoupled(matrix, group, conductance) {
+  const nodes = [
+    [group.ports[0].a, group.ports[0].b],
+    [group.ports[1].a, group.ports[1].b],
+  ];
+
+  for (let p = 0; p < 2; p += 1) {
+    for (let q = 0; q < 2; q += 1) {
+      const value = conductance[p][q];
+      if (!value) continue;
+      const a = nodes[p][0];
+      const b = nodes[p][1];
+      const c = nodes[q][0];
+      const d = nodes[q][1];
+      if (a > 0 && c > 0) matrix[a - 1][c - 1] += value;
+      if (a > 0 && d > 0) matrix[a - 1][d - 1] -= value;
+      if (b > 0 && c > 0) matrix[b - 1][c - 1] -= value;
+      if (b > 0 && d > 0) matrix[b - 1][d - 1] += value;
+    }
+  }
+}
+
+function coupledConductance(group, stepSize, backwardEuler) {
+  const scale = backwardEuler ? stepSize : stepSize / 2;
+  return [
+    [scale * group.invL[0][0], scale * group.invL[0][1]],
+    [scale * group.invL[1][0], scale * group.invL[1][1]],
+  ];
+}
+
+function coupledHistory(group, stepSize, backwardEuler) {
+  if (backwardEuler) return [group.iPrev[0], group.iPrev[1]];
+  const factor = stepSize / 2;
+  return [
+    group.iPrev[0] + factor * (group.invL[0][0] * group.vPrev[0] + group.invL[0][1] * group.vPrev[1]),
+    group.iPrev[1] + factor * (group.invL[1][0] * group.vPrev[0] + group.invL[1][1] * group.vPrev[1]),
+  ];
+}
+
+function addCoupledHistory(rhs, groups, stepSize, backwardEuler) {
+  groups.forEach(group => {
+    const current = coupledHistory(group, stepSize, backwardEuler);
+    group.ports.forEach((port, p) => {
+      if (!port) return;
+      addCurrentSource(rhs, port.a, port.b, current[p]);
+    });
+  });
+}
+
+function updateCoupledState(groups, solution) {
+  groups.forEach(group => {
+    group.ports.forEach((port, p) => {
+      if (!port) return;
+      group.vPrev[p] = nodeVoltage(solution, port.a) - nodeVoltage(solution, port.b);
+      group.iPrev[p] = (
+        nodeVoltage(solution, port.outerA) - nodeVoltage(solution, port.a)
+      ) / port.r;
+    });
+  });
+}
+
+function writeCoupledSignals(groups, signals, step, solution) {
+  groups.forEach(group => {
+    group.ports.forEach((port, p) => {
+      if (!port) return;
+      signals[signalBuffer('v', port.id)][step] = (
+        nodeVoltage(solution, port.outerA) - nodeVoltage(solution, port.outerB)
+      );
+      signals[signalBuffer('i', port.id)][step] = group.iPrev[p];
+    });
+  });
+}
+
 function companionConductance(element, backwardEuler, stepSize) {
   if (element.kind === 'R') return 1 / element.value;
   if (element.kind === 'C') return (backwardEuler ? 1 : 2) * element.value / stepSize;
@@ -488,9 +807,49 @@ function createSignalBuffers(elements, count) {
   return signals;
 }
 
-function buildNetwork(tree) {
+function createTreeWalker(transformers) {
   let nodeCount = 1;
   const elements = [];
+  const groups = [];
+
+  // トランス（結合インダクタ）の巻線情報を準備する
+  const windingInfo = new Map();
+  transformers.forEach(transformer => {
+    const L1 = transformer.Lm * 1e-3;
+    const L2 = transformer.n * transformer.n * L1;
+    const M = transformer.dot * transformer.k * Math.sqrt(L1 * L2);
+    const det = L1 * L2 - M * M;
+    if (!(det > 0)) {
+      throw new Error('トランスの結合係数 k は1未満にしてください');
+    }
+
+    const invL = [
+      [L2 / det, -M / det],
+      [-M / det, L1 / det],
+    ];
+    const group = {
+      invL,
+      iPrev: [
+        state.initial[transformer.a] || 0,
+        state.initial[transformer.b] || 0,
+      ],
+      vPrev: [0, 0],
+      ports: [null, null],
+    };
+    groups.push(group);
+    windingInfo.set(transformer.a, {
+      group,
+      port: 0,
+      r: transformer.r1,
+      id: transformer.a,
+    });
+    windingInfo.set(transformer.b, {
+      group,
+      port: 1,
+      r: transformer.r2,
+      id: transformer.b,
+    });
+  });
 
   const walk = (node, a, b) => {
     if (node.type === 'element') {
@@ -542,6 +901,31 @@ function buildNetwork(tree) {
         return;
       }
 
+      // トランスの巻線は、直列抵抗＋結合インダクタ（グループで解析）に分解する
+      if (node.kind === 'L' && windingInfo.has(node.id)) {
+        const info = windingInfo.get(node.id);
+        const r = info.r > 0 ? info.r : 1e-6;
+        const internal = ++nodeCount;
+        elements.push({
+          kind: 'R',
+          id: null,
+          a,
+          b: internal,
+          value: r,
+          vp: 0,
+          ip: 0,
+        });
+        info.group.ports[info.port] = {
+          a: internal,
+          b,
+          outerA: a,
+          outerB: b,
+          r,
+          id: node.id,
+        };
+        return;
+      }
+
       const scale = UNITS[node.kind][1];
       let value = Number(state.values[node.id] ?? DEFAULTS[node.kind]) * scale;
       if (!(value > 0)) {
@@ -568,20 +952,54 @@ function buildNetwork(tree) {
 
     let current = a;
     node.parts.forEach((part, index) => {
-      const next = index === node.parts.length - 1 ? 0 : ++nodeCount;
+      const next = index === node.parts.length - 1 ? b : ++nodeCount;
       walk(part, current, next);
       current = next;
     });
   };
 
-  walk(tree, 1, 0);
-  return { elements, nodeCount };
+  return {
+    walk,
+    elements,
+    groups,
+    get nodeCount() { return nodeCount; },
+    allocateNode: () => ++nodeCount,
+  };
 }
 
-function runLinearSimulation({ elements, N, h, nodeCount, source, sourceIndex, gate }) {
+function buildNetwork(tree) {
+  const walker = createTreeWalker(state.transformers);
+  walker.walk(tree, 1, 0);
+  return { elements: walker.elements, nodeCount: walker.nodeCount, groups: walker.groups };
+}
+
+function buildTransformerNetwork(primaryTree, secondaryTree, transformer) {
+  const walker = createTreeWalker(transformer ? [transformer] : []);
+  walker.walk(primaryTree, 1, 0);
+
+  const secondaryPlus = walker.allocateNode();
+  const secondaryMinus = walker.allocateNode();
+  walker.walk(secondaryTree, secondaryPlus, secondaryMinus);
+
+  // 二次側は絶縁扱いのため、差動動作に影響しない高抵抗で基準電位を与える
+  walker.elements.push({
+    kind: 'R',
+    id: null,
+    a: secondaryMinus,
+    b: 0,
+    value: 1e8,
+    vp: 0,
+    ip: 0,
+    reference: true,
+  });
+
+  return { elements: walker.elements, nodeCount: walker.nodeCount, groups: walker.groups };
+}
+
+function runLinearSimulation({ elements, N, h, nodeCount, source, sourceIndex, gate, groups, signalElements }) {
   const size = nodeCount + 1;
   const t = new Float64Array(N + 1);
-  const signals = createSignalBuffers(elements, N);
+  const signals = createSignalBuffers(signalElements, N);
 
   const buildInverse = (backwardEuler, fetOn) => {
     const matrix = createMatrix(size);
@@ -590,6 +1008,9 @@ function runLinearSimulation({ elements, N, h, nodeCount, source, sourceIndex, g
         ? (fetOn ? 1 / element.Ron : 1 / element.Roff)
         : companionConductance(element, backwardEuler, h);
       stamp(matrix, element.a, element.b, element.g);
+    });
+    groups.forEach(group => {
+      stampCoupled(matrix, group, coupledConductance(group, h, backwardEuler));
     });
     matrix[0][sourceIndex] = 1;
     matrix[sourceIndex][0] = 1;
@@ -623,16 +1044,21 @@ function runLinearSimulation({ elements, N, h, nodeCount, source, sourceIndex, g
       }
       addCurrentSource(rhs, element.a, element.b, element.j);
     });
+    addCoupledHistory(rhs, groups, h, backwardEuler);
 
     const solution = multiplyMatrixVector(inverse, rhs);
     signals.is[step] = -solution[sourceIndex];
     signals.vs[step] = sourceValue;
+
+    updateCoupledState(groups, solution);
+    writeCoupledSignals(groups, signals, step, solution);
 
     elements.forEach(element => {
       const voltage = nodeVoltage(solution, element.a) - nodeVoltage(solution, element.b);
       const current = element.g * voltage + element.j;
       element.vp = voltage;
       element.ip = current;
+      if (!element.id) return;
       signals[signalBuffer('v', element.id)][step] = voltage;
       signals[signalBuffer('i', element.id)][step] = current;
     });
@@ -641,10 +1067,10 @@ function runLinearSimulation({ elements, N, h, nodeCount, source, sourceIndex, g
   return { t, signals };
 }
 
-function runNonlinearSimulation({ elements, N, h, nodeCount, source, sourceIndex, gate }) {
+function runNonlinearSimulation({ elements, N, h, nodeCount, source, sourceIndex, gate, groups, signalElements }) {
   const size = nodeCount + 1;
   const t = new Float64Array(N + 1);
-  const signals = createSignalBuffers(elements, N);
+  const signals = createSignalBuffers(signalElements, N);
   let previous = new Array(size).fill(0);
 
   for (let step = 1; step <= N; step += 1) {
@@ -652,6 +1078,7 @@ function runNonlinearSimulation({ elements, N, h, nodeCount, source, sourceIndex
     const backwardEuler = step === 1;
     const fetOn = gate ? gate.sample(t[step]) : false;
     const sourceValue = source.sample(t[step]);
+    const coupledCurrent = groups.map(group => coupledHistory(group, h, backwardEuler));
     let solution = previous;
     let converged = false;
 
@@ -691,6 +1118,14 @@ function runNonlinearSimulation({ elements, N, h, nodeCount, source, sourceIndex
         stamp(matrix, element.a, element.b, element.g);
         element.j = companionCurrent(element, step);
         addCurrentSource(rhs, element.a, element.b, element.j);
+      });
+
+      groups.forEach((group, index) => {
+        stampCoupled(matrix, group, coupledConductance(group, h, backwardEuler));
+        group.ports.forEach((port, p) => {
+          if (!port) return;
+          addCurrentSource(rhs, port.a, port.b, coupledCurrent[index][p]);
+        });
       });
 
       matrix[0][sourceIndex] = 1;
@@ -734,6 +1169,9 @@ function runNonlinearSimulation({ elements, N, h, nodeCount, source, sourceIndex
     signals.is[step] = -solution[sourceIndex];
     signals.vs[step] = sourceValue;
 
+    updateCoupledState(groups, solution);
+    writeCoupledSignals(groups, signals, step, solution);
+
     elements.forEach(element => {
       if (element.kind === 'D') {
         const current = (
@@ -749,6 +1187,7 @@ function runNonlinearSimulation({ elements, N, h, nodeCount, source, sourceIndex
       const current = element.g * voltage + element.j;
       element.vp = voltage;
       element.ip = current;
+      if (!element.id) return;
       signals[signalBuffer('v', element.id)][step] = voltage;
       signals[signalBuffer('i', element.id)][step] = current;
     });
@@ -794,6 +1233,7 @@ function makeSource(waveform, amplitude, frequency, phaseDegrees, dutyPercent) {
       if (waveform === 'pulse') return position(t) < duty ? amplitude : 0;
       if (waveform === 'square') return position(t) < 0.5 ? amplitude : -amplitude;
       if (waveform === 'sin') return amplitude * Math.sin(omega * t + phase);
+      if (waveform === 'fullwave') return amplitude * Math.abs(Math.sin(omega * t + phase));
       return amplitude;
     },
   };
@@ -845,7 +1285,19 @@ function simulate() {
     valueOf('duty', 50),
   );
 
-  const hasFetElement = state.elements.some(element => element.kind === 'M');
+  normalizeTransformers();
+  applyTransformerValues();
+  validateTransformers();
+
+  const transformerMode = state.mode === 'transformer';
+  if (transformerMode && !state.transformer) {
+    throw new Error('一次側と二次側に L を1つずつ配置してください');
+  }
+  const signalElements = transformerMode
+    ? [...state.primaryElements, ...state.secondaryElements]
+    : state.elements;
+
+  const hasFetElement = signalElements.some(element => element.kind === 'M');
   if (hasFetElement) {
     const { fsw, duty, Ron, Roff } = state.fet;
     if (!(fsw > 0)) throw new Error('FET のスイッチング周波数は0より大きい値にしてください');
@@ -855,7 +1307,9 @@ function simulate() {
     if (!(Roff > Ron)) throw new Error('FET の Roff は Ron より大きくしてください');
   }
 
-  const { elements, nodeCount } = buildNetwork(state.tree);
+  const { elements, nodeCount, groups } = transformerMode
+    ? buildTransformerNetwork(state.primaryTree, state.secondaryTree, state.transformer)
+    : buildNetwork(state.tree);
   const hasDiode = elements.some(element => element.kind === 'D');
   const hasFet = elements.some(element => element.kind === 'M');
   const gate = hasFet ? makeGate(state.fet.fsw, state.fet.duty) : null;
@@ -864,11 +1318,17 @@ function simulate() {
   let inductance = 0;
   let capacitance = 0;
   elements.forEach(element => {
+    if (element.reference) return;
     if (element.kind === 'R') resistance += element.value;
     else if (element.kind === 'L') inductance += element.value;
     else if (element.kind === 'C') capacitance += element.value;
     else if (element.kind === 'D') resistance += element.rs;
     else if (element.kind === 'M') resistance += element.Ron;
+  });
+  activeTransformers().forEach(transformer => {
+    const L1 = transformer.Lm * 1e-3;
+    const L2 = transformer.n * transformer.n * L1;
+    inductance += L1 + L2;
   });
 
   const timeCandidates = [];
@@ -895,10 +1355,20 @@ function simulate() {
   const steps = clamp(Math.max(baseSteps, switchingSteps), STEP_COUNT, stepLimit);
   const h = end / steps;
   const sourceIndex = nodeCount;
-  const common = { elements, N: steps, h, nodeCount, source, sourceIndex, gate };
+  const common = {
+    elements,
+    N: steps,
+    h,
+    nodeCount,
+    source,
+    sourceIndex,
+    gate,
+    groups,
+    signalElements,
+  };
   const { t, signals } = hasDiode ? runNonlinearSimulation(common) : runLinearSimulation(common);
 
-  finalizeSignals(elements, signals, source);
+  finalizeSignals(signalElements, signals, source);
   return { t, signals, tmax: end, t0: start };
 }
 
@@ -1152,6 +1622,13 @@ function buildControls() {
 
     if (element.kind === 'M') return '';
 
+    if (element.kind === 'L' && isTransformerWinding(element.id)) {
+      const winding = state.mode === 'transformer'
+        ? (state.transformer && state.transformer.a === element.id ? 'トランス（一次）' : 'トランス（二次）')
+        : '結合インダクタ';
+      return `<label class="field"><span>${element.id}</span><input type="text" value="${winding}" disabled><em>—</em></label>`;
+    }
+
     if (state.values[element.id] === undefined) {
       state.values[element.id] = DEFAULTS[element.kind];
     }
@@ -1211,25 +1688,226 @@ function buildControls() {
   $('chk').innerHTML = state.signals.map((signal, index) => (
     `<label><input type="checkbox" data-key="${signal.key}" ${state.selected.has(signal.key) ? 'checked' : ''}><i class="sw" style="background:var(--c${index % 8 + 1})"></i>${signal.label}</label>`
   )).join('');
+
+  buildTransformerControls();
+}
+
+function transformerUsedByOther(uid, id) {
+  return state.transformers.some(transformer => (
+    transformer.uid !== uid && (transformer.a === id || transformer.b === id)
+  ));
+}
+
+function buildTransformerControls() {
+  const card = $('transformerCard');
+  const title = $('transformerTitle');
+
+  if (state.mode === 'transformer') {
+    title.textContent = 'トランス（一次・二次）';
+    const primaryL = state.primaryElements.filter(element => element.kind === 'L');
+    const secondaryL = state.secondaryElements.filter(element => element.kind === 'L');
+    card.hidden = !(primaryL.length && secondaryL.length);
+    if (card.hidden) {
+      $('transformerParams').innerHTML = '<p class="transformer-hint">一次側の式と二次側の式に、それぞれ L を1つ以上置いてください。</p>';
+      return;
+    }
+
+    const transformer = state.transformer;
+    if (!transformer) {
+      $('transformerParams').innerHTML = '';
+      return;
+    }
+
+    const primaryOptions = primaryL.map(element => (
+      `<option value="${element.id}"${element.id === transformer.a ? ' selected' : ''}>${element.id}</option>`
+    )).join('');
+    const secondaryOptions = secondaryL.map(element => (
+      `<option value="${element.id}"${element.id === transformer.b ? ' selected' : ''}>${element.id}</option>`
+    )).join('');
+
+    $('transformerParams').innerHTML = `<div class="transformer-row">
+      <label class="field"><span>一次巻線</span><select data-tr-a="${transformer.uid}">${primaryOptions}</select></label>
+      <label class="field"><span>二次巻線</span><select data-tr-b="${transformer.uid}">${secondaryOptions}</select></label>
+      <label class="field"><span>巻数比 n</span><input data-tr="${transformer.uid}" data-field="n" type="number" step="any" min="0" inputmode="decimal" value="${transformer.n}"><em>—</em></label>
+      <label class="field"><span>Lm</span><input data-tr="${transformer.uid}" data-field="Lm" type="number" step="any" min="0" inputmode="decimal" value="${transformer.Lm}"><em>mH</em></label>
+      <label class="field"><span>結合係数 k</span><input data-tr="${transformer.uid}" data-field="k" type="number" step="any" min="0" max="0.999" inputmode="decimal" value="${transformer.k}"><em>—</em></label>
+      <label class="field"><span>R1</span><input data-tr="${transformer.uid}" data-field="r1" type="number" step="any" min="0" inputmode="decimal" value="${transformer.r1}"><em>Ω</em></label>
+      <label class="field"><span>R2</span><input data-tr="${transformer.uid}" data-field="r2" type="number" step="any" min="0" inputmode="decimal" value="${transformer.r2}"><em>Ω</em></label>
+      <label class="field"><span>極性</span><select data-tr="${transformer.uid}" data-field="dot"><option value="1"${transformer.dot >= 0 ? ' selected' : ''}>同相</option><option value="-1"${transformer.dot < 0 ? ' selected' : ''}>逆相</option></select></label>
+    </div>
+    <p class="transformer-hint">二次側の式は <code>L2|R</code> のように、巻線と負荷が並列になるよう書くと閉回路になります。二次側は内部の高抵抗基準で接地し、差動動作は絶縁として扱います。</p>`;
+    return;
+  }
+
+  title.textContent = '結合インダクタ（オートトランス）';
+  const lElements = state.elements.filter(element => element.kind === 'L');
+  card.hidden = lElements.length < 2;
+  if (card.hidden) {
+    $('transformerParams').innerHTML = '';
+    return;
+  }
+
+  const rows = state.transformers.map(transformer => {
+    const options = (selectedId, otherId) => lElements
+      .filter(element => element.id === selectedId || (
+        element.id !== otherId && !transformerUsedByOther(transformer.uid, element.id)
+      ))
+      .map(element => `<option value="${element.id}"${element.id === selectedId ? ' selected' : ''}>${element.id}</option>`)
+      .join('');
+
+    return `<div class="transformer-row">
+      <label class="field"><span>一次巻線</span><select data-tr-a="${transformer.uid}">${options(transformer.a, transformer.b)}</select></label>
+      <label class="field"><span>二次巻線</span><select data-tr-b="${transformer.uid}">${options(transformer.b, transformer.a)}</select></label>
+      <label class="field"><span>巻数比 n</span><input data-tr="${transformer.uid}" data-field="n" type="number" step="any" min="0" inputmode="decimal" value="${transformer.n}"><em>—</em></label>
+      <label class="field"><span>Lm</span><input data-tr="${transformer.uid}" data-field="Lm" type="number" step="any" min="0" inputmode="decimal" value="${transformer.Lm}"><em>mH</em></label>
+      <label class="field"><span>結合係数 k</span><input data-tr="${transformer.uid}" data-field="k" type="number" step="any" min="0" max="0.999" inputmode="decimal" value="${transformer.k}"><em>—</em></label>
+      <label class="field"><span>R1</span><input data-tr="${transformer.uid}" data-field="r1" type="number" step="any" min="0" inputmode="decimal" value="${transformer.r1}"><em>Ω</em></label>
+      <label class="field"><span>R2</span><input data-tr="${transformer.uid}" data-field="r2" type="number" step="any" min="0" inputmode="decimal" value="${transformer.r2}"><em>Ω</em></label>
+      <label class="field"><span>極性</span><select data-tr="${transformer.uid}" data-field="dot"><option value="1"${transformer.dot >= 0 ? ' selected' : ''}>同相</option><option value="-1"${transformer.dot < 0 ? ' selected' : ''}>逆相</option></select></label>
+      <button type="button" class="transformer-remove" data-remove-tr="${transformer.uid}">削除</button>
+    </div>`;
+  }).join('');
+
+  const usedCount = state.transformers.length * 2;
+  const canAdd = lElements.length - usedCount >= 2;
+  const addButton = canAdd
+    ? '<button type="button" class="transformer-add" data-add-tr="1">トランスを追加</button>'
+    : '';
+  const hint = state.transformers.length
+    ? ''
+    : '<p class="transformer-hint">L 巻線を2つ以上配置すると、トランスとして結合できます。</p>';
+
+  $('transformerParams').innerHTML = rows + addButton + hint;
+}
+
+function addTransformer() {
+  const free = state.elements.filter(
+    element => element.kind === 'L' && !isTransformerWinding(element.id),
+  );
+  if (free.length < 2) return;
+  state.transformers.push({
+    uid: ++nextTransformerUid,
+    a: free[0].id,
+    b: free[1].id,
+    ...TRANSFORMER_DEFAULTS,
+  });
+  buildControls();
+  refresh();
+}
+
+function handleTransformerInput(event) {
+  const target = event.target;
+  const uid = target.dataset.tr;
+  const field = target.dataset.field;
+  if (!uid || !field || field === 'dot') return;
+  const transformer = findTransformer(+uid);
+  if (!transformer) return;
+  transformer[field] = numberFrom(target);
+  refresh();
+}
+
+function handleTransformerChange(event) {
+  const target = event.target;
+  if (target.dataset.trA !== undefined) {
+    const transformer = findTransformer(+target.dataset.trA);
+    if (!transformer) return;
+    transformer.a = target.value;
+    buildControls();
+    refresh();
+    return;
+  }
+  if (target.dataset.trB !== undefined) {
+    const transformer = findTransformer(+target.dataset.trB);
+    if (!transformer) return;
+    transformer.b = target.value;
+    buildControls();
+    refresh();
+    return;
+  }
+  if (target.dataset.tr && target.dataset.field === 'dot') {
+    const transformer = findTransformer(+target.dataset.tr);
+    if (!transformer) return;
+    transformer.dot = +target.value;
+    refresh();
+  }
+}
+
+function handleTransformerClick(event) {
+  const target = event.target;
+  if (target.dataset.addTr !== undefined) {
+    addTransformer();
+    return;
+  }
+  if (target.dataset.removeTr !== undefined) {
+    state.transformers = state.transformers.filter(
+      item => item.uid !== +target.dataset.removeTr,
+    );
+    buildControls();
+    refresh();
+  }
+}
+
+function updateModeUI() {
+  const transformerMode = state.mode === 'transformer';
+  $('singleExpr').hidden = transformerMode;
+  $('dualExpr').hidden = !transformerMode;
+  document.querySelectorAll('input[name="mode"]').forEach(input => {
+    input.checked = input.value === state.mode;
+  });
+  const title = $('transformerTitle');
+  if (title) {
+    title.textContent = transformerMode ? 'トランス（一次・二次）' : '結合インダクタ（オートトランス）';
+  }
 }
 
 function refresh() {
   const waveform = $('wf').value;
   $('sinp').hidden = waveform === 'step';
   $('dutyp').hidden = waveform !== 'pulse';
+  updateModeUI();
 
   try {
-    state.tree = parseCircuit($('F').value);
-    state.elements = flattenElements(state.tree);
-    const elementKey = state.elements.map(element => element.id).join();
-    if (elementKey !== state.elementKey) {
-      state.elementKey = elementKey;
-      buildControls();
-    }
+    if (state.mode === 'transformer') {
+      state.primaryTree = parseCircuit($('Fp').value);
+      state.secondaryTree = parseCircuit($('Fs').value);
+      state.primaryElements = flattenElements(state.primaryTree);
+      state.secondaryElements = flattenElements(state.secondaryTree);
 
-    $('err').textContent = '';
-    state.result = simulate();
-    renderDiagram();
+      const ids = new Set();
+      [...state.primaryElements, ...state.secondaryElements].forEach(element => {
+        if (ids.has(element.id)) {
+          throw new Error(element.id + ' が一次側と二次側の両方で使われています。別の名前にしてください');
+        }
+        ids.add(element.id);
+      });
+
+      state.elements = [...state.primaryElements, ...state.secondaryElements];
+      normalizeTransformers();
+      applyTransformerValues();
+      const elementKey = 'T:' + state.elements.map(element => element.id).join();
+      if (elementKey !== state.elementKey) {
+        state.elementKey = elementKey;
+        buildControls();
+      }
+
+      $('err').textContent = '';
+      state.result = simulate();
+      renderDiagram();
+    } else {
+      state.tree = parseCircuit($('F').value);
+      state.elements = flattenElements(state.tree);
+      normalizeTransformers();
+      applyTransformerValues();
+      const elementKey = state.elements.map(element => element.id).join();
+      if (elementKey !== state.elementKey) {
+        state.elementKey = elementKey;
+        buildControls();
+      }
+
+      $('err').textContent = '';
+      state.result = simulate();
+      renderDiagram();
+    }
   } catch (error) {
     $('err').textContent = error.message;
     state.result = null;
@@ -1239,12 +1917,67 @@ function refresh() {
 }
 
 /* ---------- イベント ---------- */
-$('pre').innerHTML = PRESETS.map(value => `<button type="button">${value}</button>`).join('');
+$('pre').innerHTML = PRESETS.map(value => `<button type="button">${value}</button>`).join('')
+  + TRANSFORMER_PRESETS.map((preset, index) => (
+    `<button type="button" data-transformer-preset="${index}">${preset.label}</button>`
+  )).join('');
+
+function applyTransformerPreset(preset) {
+  state.mode = 'transformer';
+  $('Fp').value = preset.primary;
+  $('Fs').value = preset.secondary;
+  if (preset.values) {
+    state.values = { ...state.values, ...preset.values };
+  }
+  if (preset.source) {
+    $('wf').value = preset.source.waveform;
+    $('V').value = preset.source.voltage;
+    $('fq').value = preset.source.frequency;
+    $('ph').value = preset.source.phase ?? 0;
+    $('duty').value = preset.source.duty ?? 50;
+  }
+  $('tm').value = '';
+  $('t0').value = '';
+  state.transformer = {
+    uid: ++nextTransformerUid,
+    ...TRANSFORMER_DEFAULTS,
+    ...preset.transformer,
+  };
+  state.elementKey = '';
+  updateModeUI();
+  refresh();
+}
+
+function applySinglePreset(expression) {
+  state.mode = 'single';
+  $('F').value = expression;
+  state.elementKey = '';
+  updateModeUI();
+  refresh();
+}
 
 $('pre').addEventListener('click', event => {
   if (event.target.tagName !== 'BUTTON') return;
-  $('F').value = event.target.textContent;
-  refresh();
+  const transformerPreset = event.target.dataset.transformerPreset;
+  if (transformerPreset !== undefined) {
+    applyTransformerPreset(TRANSFORMER_PRESETS[+transformerPreset]);
+    return;
+  }
+  applySinglePreset(event.target.textContent);
+});
+
+document.querySelectorAll('input[name="mode"]').forEach(input => {
+  input.addEventListener('change', () => {
+    if (!input.checked) return;
+    state.mode = input.value;
+    if (state.mode === 'transformer') {
+      if (!$('Fp').value.trim()) $('Fp').value = 'L1';
+      if (!$('Fs').value.trim()) $('Fs').value = 'L2|R';
+    }
+    state.elementKey = '';
+    updateModeUI();
+    refresh();
+  });
 });
 
 function handleParameterInput(event) {
@@ -1264,6 +1997,9 @@ function handleParameterInput(event) {
 
 $('params').addEventListener('input', handleParameterInput);
 $('fetParams').addEventListener('input', handleParameterInput);
+$('transformerParams').addEventListener('input', handleTransformerInput);
+$('transformerParams').addEventListener('change', handleTransformerChange);
+$('transformerParams').addEventListener('click', handleTransformerClick);
 
 $('chk').addEventListener('change', event => {
   const key = event.target.dataset.key;
@@ -1273,7 +2009,7 @@ $('chk').addEventListener('change', event => {
   drawChart();
 });
 
-['F', 'V', 'tm', 't0', 'fq', 'ph', 'duty'].forEach(id => {
+['F', 'Fp', 'Fs', 'V', 'tm', 't0', 'fq', 'ph', 'duty'].forEach(id => {
   $(id).addEventListener('input', refresh);
 });
 

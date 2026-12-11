@@ -132,7 +132,10 @@ h1 span {
   margin: 8px 0 0;
   color: var(--mut);
   font-size: 0.86rem;
-  text-wrap: balance;
+}
+
+.nowrap {
+  white-space: nowrap;
 }
 
 /* ---------- レイアウト ---------- */
@@ -194,7 +197,8 @@ h1 span {
 }
 
 /* ---------- 入力 ---------- */
-#F {
+#F,
+.expr-field input {
   width: 100%;
   padding: 10px 12px;
   border: 1px solid var(--bd);
@@ -202,6 +206,38 @@ h1 span {
   background: var(--bg);
   color: var(--fg);
   font: 600 1.06rem ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.mode-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 0 0 10px;
+  font-size: 0.82rem;
+}
+
+.mode-switch label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.mode-switch input {
+  accent-color: var(--ac);
+}
+
+.expr-field {
+  display: block;
+  margin-bottom: 8px;
+}
+
+.expr-field > span {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--mut);
+  font-size: 0.76rem;
+  font-weight: 600;
 }
 
 #err {
@@ -523,6 +559,45 @@ canvas {
   border-color: var(--ac);
   color: var(--ac);
   background: color-mix(in srgb, var(--ac) 7%, var(--card));
+}
+
+/* ---------- トランス ---------- */
+.transformer-row {
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.transformer-row .field:last-of-type {
+  margin-bottom: 10px;
+}
+
+.transformer-remove,
+.transformer-add {
+  width: 100%;
+  font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+
+.transformer-remove {
+  color: var(--danger);
+}
+
+.transformer-remove:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.transformer-hint {
+  margin: 4px 0 0;
+  color: var(--mut);
+  font-size: 0.78rem;
+}
+
+.field input:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
 }
 
 /* ---------- レスポンシブ ---------- */
