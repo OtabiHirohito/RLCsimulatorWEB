@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="R・L・C・D・M（FET）・トランスの接続を式で入力して、回路図と過渡応答をブラウザ上で計算・表示するシミュレータ。トランスは一次・二次モードと結合インダクタ（オートトランス）モードに対応。">
+<meta name="description" content="R・L・C・D・M（FET）・TH（サーミスタ）・トランスの接続を式で入力して、回路図と過渡応答をブラウザ上で計算・表示するシミュレータ。サーミスタは自己発熱を考慮した温度依存抵抗として解析。トランスは一次・二次モードと結合インダクタ（オートトランス）モードに対応。">
 <meta name="theme-color" content="#f5f7fb" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0f141b" media="(prefers-color-scheme: dark)">
 <title>RLC回路 式入力シミュレータ</title>
@@ -15,7 +15,7 @@
     <div class="title-block">
       <p class="eyebrow">Circuit Playground</p>
       <h1>RLC回路 <span>式入力シミュレータ</span></h1>
-      <p class="sub">R・L・C・D（ダイオード）・M（FET）・トランスの接続を式で書くと、回路図と電源を入れたときの<span class="nowrap">過渡応答を</span>その場で表示します。<br>トランスは一次・二次モードと結合インダクタ（オートトランス）モードに対応しています。</p>
+      <p class="sub">R・L・C・D（ダイオード）・M（FET）・TH（サーミスタ）・トランスの接続を式で書くと、回路図と電源を入れたときの<span class="nowrap">過渡応答を</span>その場で表示します。</p>
     </div>
   </header>
 
@@ -26,7 +26,7 @@
           <h2>回路の式</h2>
           <button type="button" class="help" aria-label="回路の式の書き方" aria-describedby="help-circuit">?<span class="help-pop" id="help-circuit" role="tooltip">
             <p><b>+</b> 直列、<b>|</b> 並列（<b>//</b> でも可）、<b>( )</b> でグループ化。並列は直列より先に結合します。</p>
-            <p><b>D</b> は左→右、<b>D'</b> は右→左が順方向のダイオードです。<b>M</b>（<b>FET</b> と書いても可）は PWM 駆動の FET スイッチ（ON: Ron、OFF: Roff）です。</p>
+            <p><b>D</b> は左→右、<b>D'</b> は右→左が順方向のダイオードです。<b>M</b>（<b>FET</b> と書いても可）は PWM 駆動の FET スイッチ（ON: Ron、OFF: Roff）です。<b>TH</b> は NTC サーミスタで、温度 T に応じて R(T) が変化し、自己発熱も計算します。</p>
             <p>同じ種類を複数使うときは R1, M1 のように番号を付けてください。複数の M は同じゲート信号で駆動します。</p>
             <p><b>トランス（一次・二次）</b>では、一次側の式（電源が駆動する側）と二次側の式（巻線と負荷の側）を分けて書きます。二次側は <code>L2|R</code> のように、巻線と負荷が並列になるよう書くと閉回路になります。一次側と二次側で同じ素子名は使えません。</p>
           </span></button>
@@ -52,6 +52,7 @@
           <button type="button" class="help" aria-label="素子の値について" aria-describedby="help-values">?<span class="help-pop" id="help-values" role="tooltip">
             <p>C の初期電圧 v₀、L の初期電流 i₀ を設定できます。電流・電圧の向きは図の左から右です。</p>
             <p>ダイオードは Shockley モデル（Is・n・Rs）です。</p>
+            <p>サーミスタ TH は R25（25°C の抵抗）、B 定数、熱容量 Cth、熱抵抗 Rth、周囲温度 Tamb を設定します。ジュール熱で温度が上がり、Rth と Cth で決まる時定数で Tamb に戻ります。</p>
           </span></button>
         </div>
         <div id="params"></div>

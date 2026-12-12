@@ -9,6 +9,7 @@ const tooltip = $('tip');
 const UNITS = { R: ['Ω', 1], L: ['mH', 1e-3], C: ['µF', 1e-6] };
 const DEFAULTS = { R: 10, L: 10, C: 100 };
 const DIODE_DEFAULTS = { Is: 1e-12, n: 1, rs: 0.1 };
+const THERMISTOR_DEFAULTS = { R25: 100, B: 3950, Cth: 1e-4, Rth: 100, Tamb: 25 };
 const FET_DEFAULTS = { fsw: 10e3, duty: 50, Ron: 0.05, Roff: 1e6 };
 const TRANSFORMER_DEFAULTS = { n: 1, Lm: 10, k: 0.98, r1: 0.1, r2: 0.1, dot: 1 };
 const VT = 0.025852;
@@ -22,6 +23,7 @@ const PRESETS = [
   'R+D',
   "R+D'",
   'R+C+D',
+  'R+TH',
   "M+(D'|(L+(C|R)))",
   'L+(M|(D+(C|R)))',
 ];
@@ -64,6 +66,7 @@ const state = {
   values: {},
   initial: {},
   diode: {},
+  thermistor: {},
   fet: { ...FET_DEFAULTS },
   transformers: [],
   transformer: null,
@@ -91,6 +94,17 @@ const numberFrom = (element, fallback = 0) => {
 const valueOf = (id, fallback = 0) => numberFrom($(id), fallback);
 
 const diodeParameters = id => state.diode[id] || (state.diode[id] = { ...DIODE_DEFAULTS });
+
+const thermistorParameters = id => state.thermistor[id]
+  || (state.thermistor[id] = { ...THERMISTOR_DEFAULTS });
+
+function thermistorResistance(element) {
+  const kelvin = element.temperature + 273.15;
+  if (!(kelvin > 0)) return 1e12;
+  const resistance = element.R25 * Math.exp(element.B * (1 / kelvin - 1 / 298.15));
+  if (!Number.isFinite(resistance) || resistance <= 0) return 1e12;
+  return clamp(resistance, 1e-9, 1e12);
+}
 
 const cssVar = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
@@ -232,10 +246,10 @@ function parseCircuit(source) {
       return node;
     }
 
-    const match = /^(?:[RLC]\d*|D\d*'?|M\d*)/.exec(text.slice(position));
+    const match = /^(?:[RLC]\d*|D\d*'?|M\d*|TH\d*)/.exec(text.slice(position));
     if (!match) {
       fail(position < text.length
-        ? '「' + text[position] + '」は使えません。R・L・C・D・M と + | ( ) を使ってください'
+        ? '「' + text[position] + '」は使えません。R・L・C・D・M・TH と + | ( ) を使ってください'
         : '式が途中で終わっています');
     }
 
@@ -249,7 +263,7 @@ function parseCircuit(source) {
     return {
       type: 'element',
       id,
-      kind: id[0],
+      kind: id.startsWith('TH') ? 'TH' : id[0],
       direction: id.endsWith("'") ? -1 : 1,
     };
   };
@@ -328,6 +342,19 @@ function drawElement(element, x, y) {
       + line(right, center, x + 80, center);
 
     return symbol + `<text x="${x + 40}" y="${y + 10}" text-anchor="middle" stroke="none" fill="currentColor" font-size="12">${element.id}</text>`;
+  }
+
+  if (element.kind === 'TH') {
+    const lead = x + 12;
+    const points = [[0, 0], [8, 0], [12, -9], [20, 9], [28, -9], [36, 9], [44, -9], [48, 0], [56, 0]];
+    const parameters = thermistorParameters(element.id);
+    const symbol = line(x, center, lead, center)
+      + `<polyline fill="none" points="${points.map(point => (lead + point[0]) + ',' + (center + point[1])).join(' ')}"/>`
+      + line(lead + 56, center, x + 80, center)
+      + line(lead + 6, center + 17, lead + 15, center + 17)
+      + line(lead + 15, center + 17, lead + 53, center - 17);
+    const label = `${element.id} ${formatSI(parameters.R25, 'Ω')}`;
+    return symbol + `<text x="${x + 40}" y="${y + 10}" text-anchor="middle" stroke="none" fill="currentColor" font-size="12">${label}</text>`;
   }
 
   const lead = x + 12;
@@ -536,6 +563,7 @@ function impedance(node) {
     if (node.kind === 'R') return node.id;
     if (node.kind === 'L') return 's' + node.id;
     if (node.kind === 'C') return '1/(s' + node.id + ')';
+    if (node.kind === 'TH') return 'R_' + node.id + '(T)';
     return 'Z_' + node.id;
   }
   return node.parts
@@ -555,20 +583,27 @@ function renderEquations() {
     if (element.kind === 'M') {
       return `<div>${element.id}: PWMスイッチ（ON: v = Ron·i、OFF: v = Roff·i）</div>`;
     }
+    if (element.kind === 'TH') {
+      const parameters = thermistorParameters(element.id);
+      return `<div>${element.id}: R(T) = R25·exp(B·(1/(T+273.15) − 1/298.15))　（R25 = ${parameters.R25} Ω、B = ${parameters.B} K）</div>`
+        + `<div>${element.id}: Cth·dT/dt = v·i − (T − Tamb)/Rth　（Cth = ${parameters.Cth} J/K、Rth = ${parameters.Rth} K/W、Tamb = ${parameters.Tamb} °C）</div>`;
+    }
     return `<div>${element.id}: i = Is·(exp(v/(n·Vt)) − 1)　（${element.direction < 0 ? '右→左' : '左→右'}が順方向、直列抵抗 Rs）</div>`;
   }).join('');
 
   const hasDiode = state.elements.some(element => element.kind === 'D');
   const hasFet = state.elements.some(element => element.kind === 'M');
+  const hasThermistor = state.elements.some(element => element.kind === 'TH');
   const transformerMode = state.mode === 'transformer';
   const transformerList = activeTransformers();
   const hasTransformer = transformerList.length > 0;
   const nonLinearParts = [
     hasDiode ? 'ダイオード' : '',
     hasFet ? 'FET' : '',
+    hasThermistor ? 'サーミスタ' : '',
     hasTransformer ? (transformerMode ? 'トランス' : '結合インダクタ') : '',
   ].filter(Boolean).join('と');
-  const impedanceBlock = hasDiode || hasFet || hasTransformer
+  const impedanceBlock = hasDiode || hasFet || hasThermistor || hasTransformer
     ? `<div>Z(s): ${nonLinearParts}を含むため、この式のままでは合成インピーダンスで表せません（時間領域で解析）</div>`
     : `<div>Z(s) = ${impedance(state.tree)}</div>`;
   const gateRelation = hasFet
@@ -594,6 +629,7 @@ function renderEquations() {
     + '<div class="n">∥ は並列合成（Z₁∥Z₂ = Z₁Z₂/(Z₁+Z₂)）。直列は電流が共通で電圧が加算、並列は電圧が共通で電流が加算されます。初期値がある場合、ラプラス領域では C に v₀/s、L に −L·i₀ の電圧源が加わった形になります（V(s) = I/(sC) + v₀/s、V(s) = sL·I − L·i₀）。'
     + (hasDiode ? ' ダイオードは Is・n・Rs を用いた Shockley モデルで、向きは D が左→右、D′ が右→左の順方向です。' : '')
     + (hasFet ? ' FET は PWM 駆動の2端子スイッチとして扱い、ON 時は Ron、OFF 時は Roff の抵抗で近似しています（ボディダイオードは含みません）。' : '')
+    + (hasThermistor ? ' サーミスタ TH は NTC の B 定数モデルで、温度 T から抵抗 R(T) を計算します。自己発熱はジュール熱 v·i と熱抵抗 Rth・熱容量 Cth の1次熱回路で計算し、周囲温度 Tamb に向かって放熱します。' : '')
     + (hasTransformer
       ? (transformerMode
         ? ' 一次側と二次側を磁気結合した2巻線トランスとして扱い、L1 = Lm、L2 = n²·Lm、M = k·√(L1L2) で解析します。二次側は内部の高抵抗基準（表示なし）で接地しているため、差動動作は絶縁として扱えます。'
@@ -608,6 +644,7 @@ function renderWaveformEquation() {
   const waveform = $('wf').value;
   const hasDiode = state.elements.some(element => element.kind === 'D');
   const hasFet = state.elements.some(element => element.kind === 'M');
+  const hasThermistor = state.elements.some(element => element.kind === 'TH');
 
   let voltage;
   if (waveform === 'sin') {
@@ -622,7 +659,7 @@ function renderWaveformEquation() {
     voltage = '<div>V(s) = V/s　（ステップ入力）</div>';
   }
 
-  const current = hasDiode || hasFet
+  const current = hasDiode || hasFet || hasThermistor
     ? '<div>I(s) = V(s) / Z(s)　（非線形または時間可変のため、この関係は成り立ちません）</div>'
     : '<div>I(s) = V(s) / Z(s)　（初期値0のとき）</div>';
 
@@ -780,7 +817,7 @@ function writeCoupledSignals(groups, signals, step, solution) {
 }
 
 function companionConductance(element, backwardEuler, stepSize) {
-  if (element.kind === 'R') return 1 / element.value;
+  if (element.kind === 'R' || element.kind === 'TH') return 1 / element.value;
   if (element.kind === 'C') return (backwardEuler ? 1 : 2) * element.value / stepSize;
   return stepSize / ((backwardEuler ? 1 : 2) * element.value);
 }
@@ -803,8 +840,33 @@ function createSignalBuffers(elements, count) {
   elements.forEach(element => {
     signals[signalBuffer('v', element.id)] = new Float64Array(count + 1);
     signals[signalBuffer('i', element.id)] = new Float64Array(count + 1);
+    if (element.kind === 'TH') {
+      signals[signalBuffer('temp', element.id)] = new Float64Array(count + 1);
+    }
   });
   return signals;
+}
+
+function updateThermistorTemperatures(elements, solution, stepSize, signals, step) {
+  elements.forEach(element => {
+    if (element.kind !== 'TH') return;
+    const voltage = nodeVoltage(solution, element.a) - nodeVoltage(solution, element.b);
+    const power = (voltage * voltage) / element.value;
+    const thermalConductance = 1 / element.Rth;
+    const coefficient = element.Cth / stepSize;
+    element.temperature = (
+      coefficient * element.temperature + power + thermalConductance * element.Tamb
+    ) / (coefficient + thermalConductance);
+    if (signals) {
+      signals[signalBuffer('temp', element.id)][step] = element.temperature;
+    }
+  });
+}
+
+function prepareThermistorResistance(elements) {
+  elements.forEach(element => {
+    if (element.kind === 'TH') element.value = thermistorResistance(element);
+  });
 }
 
 function createTreeWalker(transformers) {
@@ -898,6 +960,41 @@ function createTreeWalker(transformers) {
           gd: 0,
           ieq: 0,
         });
+        return;
+      }
+
+      // サーミスタは温度依存の抵抗として扱う（自己発熱は熱回路で更新）
+      if (node.kind === 'TH') {
+        const parameters = thermistorParameters(node.id);
+        const R25 = +parameters.R25;
+        const B = +parameters.B;
+        const Cth = +parameters.Cth;
+        const Rth = +parameters.Rth;
+        const Tamb = +parameters.Tamb;
+
+        if (!(R25 > 0)) throw new Error(node.id + ' の R25 は0より大きい値にしてください');
+        if (!(B > 0)) throw new Error(node.id + ' の B 定数は0より大きい値にしてください');
+        if (!(Cth > 0)) throw new Error(node.id + ' の熱容量 Cth は0より大きい値にしてください');
+        if (!(Rth > 0)) throw new Error(node.id + ' の熱抵抗 Rth は0より大きい値にしてください');
+        if (!(Tamb > -273.15)) throw new Error(node.id + ' の周囲温度は−273.15°C より大きい値にしてください');
+
+        const element = {
+          kind: 'TH',
+          id: node.id,
+          a,
+          b,
+          R25,
+          B,
+          Cth,
+          Rth,
+          Tamb,
+          temperature: Tamb,
+          value: R25,
+          vp: 0,
+          ip: 0,
+        };
+        element.value = thermistorResistance(element);
+        elements.push(element);
         return;
       }
 
@@ -1078,6 +1175,7 @@ function runNonlinearSimulation({ elements, N, h, nodeCount, source, sourceIndex
     const backwardEuler = step === 1;
     const fetOn = gate ? gate.sample(t[step]) : false;
     const sourceValue = source.sample(t[step]);
+    prepareThermistorResistance(elements);
     const coupledCurrent = groups.map(group => coupledHistory(group, h, backwardEuler));
     let solution = previous;
     let converged = false;
@@ -1156,7 +1254,7 @@ function runNonlinearSimulation({ elements, N, h, nodeCount, source, sourceIndex
     }
 
     if (!converged) {
-      throw new Error('非線形回路の計算が収束しませんでした。Rs を大きくするか、電圧・素子値・FET の設定を確認してください');
+      throw new Error('非線形回路の計算が収束しませんでした。Rs を大きくするか、電圧・素子値・FET・サーミスタの設定を確認してください');
     }
 
     previous = solution;
@@ -1165,6 +1263,8 @@ function runNonlinearSimulation({ elements, N, h, nodeCount, source, sourceIndex
         element.vj = nodeVoltage(solution, element.internal) - nodeVoltage(solution, element.q);
       }
     });
+
+    updateThermistorTemperatures(elements, solution, h, signals, step);
 
     signals.is[step] = -solution[sourceIndex];
     signals.vs[step] = sourceValue;
@@ -1213,6 +1313,9 @@ function finalizeSignals(elements, signals, source) {
     }
     if (element.kind === 'L') {
       signals[signalBuffer('i', element.id)][0] = state.initial[element.id] || 0;
+    }
+    if (element.kind === 'TH') {
+      signals[signalBuffer('temp', element.id)][0] = thermistorParameters(element.id).Tamb;
     }
   });
 }
@@ -1312,6 +1415,7 @@ function simulate() {
     : buildNetwork(state.tree);
   const hasDiode = elements.some(element => element.kind === 'D');
   const hasFet = elements.some(element => element.kind === 'M');
+  const hasThermistor = elements.some(element => element.kind === 'TH');
   const gate = hasFet ? makeGate(state.fet.fsw, state.fet.duty) : null;
 
   let resistance = 0;
@@ -1324,6 +1428,7 @@ function simulate() {
     else if (element.kind === 'C') capacitance += element.value;
     else if (element.kind === 'D') resistance += element.rs;
     else if (element.kind === 'M') resistance += element.Ron;
+    else if (element.kind === 'TH') resistance += element.R25;
   });
   activeTransformers().forEach(transformer => {
     const L1 = transformer.Lm * 1e-3;
@@ -1335,6 +1440,9 @@ function simulate() {
   if (inductance && capacitance) timeCandidates.push(Math.sqrt(inductance * capacitance));
   if (resistance && capacitance) timeCandidates.push(resistance * capacitance);
   if (resistance && inductance) timeCandidates.push(inductance / resistance);
+  elements.forEach(element => {
+    if (element.kind === 'TH') timeCandidates.push(element.Rth * element.Cth);
+  });
   const circuitSpan = 10 * (timeCandidates.length ? Math.max(...timeCandidates) : 1e-3);
   const automaticSpan = hasFet
     ? Math.min(circuitSpan, 200 / state.fet.fsw)
@@ -1366,7 +1474,9 @@ function simulate() {
     groups,
     signalElements,
   };
-  const { t, signals } = hasDiode ? runNonlinearSimulation(common) : runLinearSimulation(common);
+  const { t, signals } = hasDiode || hasThermistor
+    ? runNonlinearSimulation(common)
+    : runLinearSimulation(common);
 
   finalizeSignals(signalElements, signals, source);
   return { t, signals, tmax: end, t0: start };
@@ -1446,8 +1556,12 @@ function drawChart() {
     .map((signal, index) => ({ ...signal, color: '--c' + (index % 8 + 1) }))
     .filter(signal => state.selected.has(signal.key));
   const hasCurrent = visible.some(signal => signal.axis === 'i');
+  const hasTemperature = visible.some(signal => signal.axis === 'temp');
+  const axisSpacing = 56;
   const marginLeft = 62;
-  const marginRight = hasCurrent ? 62 : 14;
+  const marginRight = 14
+    + (hasCurrent ? axisSpacing : 0)
+    + (hasTemperature ? axisSpacing : 0);
   const marginTop = 12;
   const marginBottom = 38;
   const plotWidth = width - marginLeft - marginRight;
@@ -1488,7 +1602,8 @@ function drawChart() {
 
   const voltageRange = rangeFor('v');
   const currentRange = rangeFor('i');
-  const primary = voltageRange || currentRange;
+  const temperatureRange = rangeFor('temp');
+  const primary = voltageRange || currentRange || temperatureRange;
   const timeUnit = span < 1e-6 ? [1e9, 'ns'] : span < 1e-3 ? [1e6, 'µs'] : span < 1 ? [1e3, 'ms'] : [1, 's'];
   const startUnit = start * timeUnit[0];
   const endUnit = end * timeUnit[0];
@@ -1499,6 +1614,10 @@ function drawChart() {
     marginTop + plotHeight * (1 - (value - range.low) / (range.high - range.low))
   );
   const xFor = t => marginLeft + plotWidth * (t - start) / span;
+  const rightAxisOffset = axis => {
+    if (axis === 'temp') return hasCurrent ? axisSpacing : 0;
+    return 0;
+  };
 
   ctx.font = '11px system-ui, sans-serif';
   ctx.lineWidth = 1;
@@ -1547,14 +1666,29 @@ function drawChart() {
 
   if (currentRange) {
     const y = yFor(currentRange);
+    const offset = rightAxisOffset('i');
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    currentRange.values.forEach(value => ctx.fillText(+value.toPrecision(4), marginLeft + plotWidth + 6, y(value)));
+    currentRange.values.forEach(value => ctx.fillText(+value.toPrecision(4), marginLeft + plotWidth + 6 + offset, y(value)));
     ctx.save();
-    ctx.translate(width - 8, marginTop + plotHeight / 2);
+    ctx.translate(marginLeft + plotWidth + 40 + offset, marginTop + plotHeight / 2);
     ctx.rotate(Math.PI / 2);
     ctx.textAlign = 'center';
     ctx.fillText('電流 [A]', 0, 0);
+    ctx.restore();
+  }
+
+  if (temperatureRange) {
+    const y = yFor(temperatureRange);
+    const offset = rightAxisOffset('temp');
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    temperatureRange.values.forEach(value => ctx.fillText(+value.toPrecision(4), marginLeft + plotWidth + 6 + offset, y(value)));
+    ctx.save();
+    ctx.translate(marginLeft + plotWidth + 40 + offset, marginTop + plotHeight / 2);
+    ctx.rotate(Math.PI / 2);
+    ctx.textAlign = 'center';
+    ctx.fillText('温度 [°C]', 0, 0);
     ctx.restore();
   }
 
@@ -1567,7 +1701,11 @@ function drawChart() {
   ctx.clip();
 
   visible.forEach(signal => {
-    const y = yFor(signal.axis === 'i' ? currentRange : voltageRange);
+    const range = signal.axis === 'i'
+      ? currentRange
+      : signal.axis === 'temp' ? temperatureRange : voltageRange;
+    if (!range) return;
+    const y = yFor(range);
     ctx.strokeStyle = cssVar(signal.color);
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -1620,6 +1758,15 @@ function buildControls() {
         + `<label class="field"><span>Rs(${element.id})</span><input data-diode="${element.id}" data-field="rs" type="number" step="any" min="0" inputmode="decimal" value="${parameters.rs}"><em>Ω</em></label>`;
     }
 
+    if (element.kind === 'TH') {
+      const parameters = thermistorParameters(element.id);
+      return `<label class="field"><span>R25(${element.id})</span><input data-thermistor="${element.id}" data-field="R25" type="number" step="any" min="0" inputmode="decimal" value="${parameters.R25}"><em>Ω</em></label>`
+        + `<label class="field"><span>B(${element.id})</span><input data-thermistor="${element.id}" data-field="B" type="number" step="any" min="0" inputmode="decimal" value="${parameters.B}"><em>K</em></label>`
+        + `<label class="field"><span>Cth(${element.id})</span><input data-thermistor="${element.id}" data-field="Cth" type="number" step="any" min="0" inputmode="decimal" value="${parameters.Cth}"><em>J/K</em></label>`
+        + `<label class="field"><span>Rth(${element.id})</span><input data-thermistor="${element.id}" data-field="Rth" type="number" step="any" min="0" inputmode="decimal" value="${parameters.Rth}"><em>K/W</em></label>`
+        + `<label class="field"><span>Tamb(${element.id})</span><input data-thermistor="${element.id}" data-field="Tamb" type="number" step="any" inputmode="decimal" value="${parameters.Tamb}"><em>°C</em></label>`;
+    }
+
     if (element.kind === 'M') return '';
 
     if (element.kind === 'L' && isTransformerWinding(element.id)) {
@@ -1670,6 +1817,11 @@ function buildControls() {
       { key: signalBuffer('v', element.id), label: 'v(' + element.id + ')', unit: 'V', axis: 'v' },
       { key: signalBuffer('i', element.id), label: 'i(' + element.id + ')', unit: 'A', axis: 'i' },
     );
+    if (element.kind === 'TH') {
+      state.signals.push(
+        { key: signalBuffer('temp', element.id), label: 'T(' + element.id + ')', unit: '°C', axis: 'temp' },
+      );
+    }
   });
 
   const available = new Set(state.signals.map(signal => signal.key));
@@ -1684,6 +1836,9 @@ function buildControls() {
       || state.elements[0];
     state.selected.add(signalBuffer('v', preferred.id));
   }
+
+  const firstThermistor = state.elements.find(element => element.kind === 'TH');
+  if (firstThermistor) state.selected.add(signalBuffer('temp', firstThermistor.id));
 
   $('chk').innerHTML = state.signals.map((signal, index) => (
     `<label><input type="checkbox" data-key="${signal.key}" ${state.selected.has(signal.key) ? 'checked' : ''}><i class="sw" style="background:var(--c${index % 8 + 1})"></i>${signal.label}</label>`
@@ -1986,6 +2141,8 @@ function handleParameterInput(event) {
     state.initial[data.initial] = numberFrom(event.target);
   } else if (data.diode !== undefined) {
     diodeParameters(data.diode)[data.field] = numberFrom(event.target);
+  } else if (data.thermistor !== undefined) {
+    thermistorParameters(data.thermistor)[data.field] = numberFrom(event.target);
   } else if (data.fet !== undefined) {
     const scale = +data.scale || 1;
     state.fet[data.fet] = numberFrom(event.target) * scale;
