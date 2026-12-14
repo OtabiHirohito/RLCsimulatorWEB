@@ -392,6 +392,13 @@ button:active {
   font-style: normal;
 }
 
+.fet-summary {
+  margin: -2px 0 10px;
+  color: var(--mut);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
 input:focus-visible,
 select:focus-visible,
 button:focus-visible {

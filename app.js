@@ -10,7 +10,15 @@ const UNITS = { R: ['Ω', 1], L: ['mH', 1e-3], C: ['µF', 1e-6] };
 const DEFAULTS = { R: 10, L: 10, C: 100 };
 const DIODE_DEFAULTS = { Is: 1e-12, n: 1, rs: 0.1 };
 const THERMISTOR_DEFAULTS = { R25: 100, B: 3950, Cth: 1e-4, Rth: 100, Tamb: 25 };
-const FET_DEFAULTS = { fsw: 10e3, duty: 50, Ron: 0.05, Roff: 1e6 };
+const FET_DEFAULTS = {
+  mode: 'freq',
+  fsw: 10e3,
+  duty: 50,
+  ton: 50e-6,
+  toff: 50e-6,
+  Ron: 0.05,
+  Roff: 1e6,
+};
 const TRANSFORMER_DEFAULTS = { n: 1, Lm: 10, k: 0.98, r1: 0.1, r2: 0.1, dot: 1 };
 const VT = 0.025852;
 const PRESETS = [
@@ -606,8 +614,12 @@ function renderEquations() {
   const impedanceBlock = hasDiode || hasFet || hasThermistor || hasTransformer
     ? `<div>Z(s): ${nonLinearParts}を含むため、この式のままでは合成インピーダンスで表せません（時間領域で解析）</div>`
     : `<div>Z(s) = ${impedance(state.tree)}</div>`;
+  const timing = fetTiming();
+  const dutyText = timing.period > 0 ? `${+(timing.duty.toPrecision(4))}%` : '—';
   const gateRelation = hasFet
-    ? `<div>ゲート: fsw = ${formatSI(state.fet.fsw, 'Hz')}、D = ${state.fet.duty}%（複数の M は同時駆動）</div>`
+    ? (state.fet.mode === 'time'
+      ? `<div>ゲート: ON = ${formatSI(timing.ton, 's')}、OFF = ${formatSI(timing.toff, 's')}（fsw = ${formatSI(timing.fsw, 'Hz')}、D = ${dutyText}。複数の M は同時駆動）</div>`
+      : `<div>ゲート: fsw = ${formatSI(timing.fsw, 'Hz')}、D = ${dutyText}（ON = ${formatSI(timing.ton, 's')}、OFF = ${formatSI(timing.toff, 's')}。複数の M は同時駆動）</div>`)
     : '';
   const transformerBlock = hasTransformer
     ? '<div><b>' + (transformerMode ? 'トランス（一次・二次）' : '結合インダクタ（オートトランス）') + '</b></div>'
@@ -1342,6 +1354,33 @@ function makeSource(waveform, amplitude, frequency, phaseDegrees, dutyPercent) {
   };
 }
 
+function fetTiming(mode = state.fet.mode) {
+  const { fsw, duty, ton, toff } = state.fet;
+
+  if (mode === 'time') {
+    const on = Math.max(0, ton);
+    const off = Math.max(0, toff);
+    const period = on + off;
+    return {
+      fsw: period > 0 ? 1 / period : 0,
+      duty: period > 0 ? (on / period) * 100 : 0,
+      ton: on,
+      toff: off,
+      period,
+    };
+  }
+
+  const on = fsw > 0 ? (clamp(duty, 0, 100) / 100) / fsw : 0;
+  const off = fsw > 0 ? (1 - clamp(duty, 0, 100) / 100) / fsw : 0;
+  return {
+    fsw,
+    duty,
+    ton: on,
+    toff: off,
+    period: on + off,
+  };
+}
+
 function makeGate(frequency, dutyPercent) {
   const period = 1 / frequency;
   const duty = clamp(dutyPercent, 0, 100) / 100;
@@ -1401,10 +1440,17 @@ function simulate() {
     : state.elements;
 
   const hasFetElement = signalElements.some(element => element.kind === 'M');
+  const timing = fetTiming();
   if (hasFetElement) {
-    const { fsw, duty, Ron, Roff } = state.fet;
-    if (!(fsw > 0)) throw new Error('FET のスイッチング周波数は0より大きい値にしてください');
-    if (!(duty >= 0 && duty <= 100)) throw new Error('FET のデューティは0〜100%で指定してください');
+    const { ton, toff, Ron, Roff } = state.fet;
+    if (state.fet.mode === 'time') {
+      if (!(ton >= 0)) throw new Error('FET の ON 時間は0以上にしてください');
+      if (!(toff >= 0)) throw new Error('FET の OFF 時間は0以上にしてください');
+      if (!(ton + toff > 0)) throw new Error('FET の ON 時間と OFF 時間の合計は0より大きい値にしてください');
+    } else {
+      if (!(timing.fsw > 0)) throw new Error('FET のスイッチング周波数は0より大きい値にしてください');
+      if (!(timing.duty >= 0 && timing.duty <= 100)) throw new Error('FET のデューティは0〜100%で指定してください');
+    }
     if (!(Ron > 0)) throw new Error('FET の Ron は0より大きい値にしてください');
     if (!(Roff > 0)) throw new Error('FET の Roff は0より大きい値にしてください');
     if (!(Roff > Ron)) throw new Error('FET の Roff は Ron より大きくしてください');
@@ -1416,7 +1462,7 @@ function simulate() {
   const hasDiode = elements.some(element => element.kind === 'D');
   const hasFet = elements.some(element => element.kind === 'M');
   const hasThermistor = elements.some(element => element.kind === 'TH');
-  const gate = hasFet ? makeGate(state.fet.fsw, state.fet.duty) : null;
+  const gate = hasFet ? makeGate(timing.fsw, timing.duty) : null;
 
   let resistance = 0;
   let inductance = 0;
@@ -1445,11 +1491,11 @@ function simulate() {
   });
   const circuitSpan = 10 * (timeCandidates.length ? Math.max(...timeCandidates) : 1e-3);
   const automaticSpan = hasFet
-    ? Math.min(circuitSpan, 200 / state.fet.fsw)
+    ? Math.min(circuitSpan, 200 / timing.fsw)
     : circuitSpan;
 
   const periodicSpan = source.periodic || hasFet;
-  const periodicFrequency = hasFet ? state.fet.fsw : frequency;
+  const periodicFrequency = hasFet ? timing.fsw : frequency;
   const { start, end } = resolveTimeRange(periodicSpan, periodicFrequency, automaticSpan);
   const stepLimit = hasFet ? MAX_WINDOW_STEPS : NON_FET_MAX_WINDOW_STEPS;
   const baseSteps = clamp(
@@ -1458,7 +1504,7 @@ function simulate() {
     stepLimit,
   );
   const switchingSteps = hasFet
-    ? Math.ceil(end * state.fet.fsw * SWITCH_STEPS_PER_PERIOD)
+    ? Math.ceil(end * timing.fsw * SWITCH_STEPS_PER_PERIOD)
     : 0;
   const steps = clamp(Math.max(baseSteps, switchingSteps), STEP_COUNT, stepLimit);
   const h = end / steps;
@@ -1749,6 +1795,42 @@ function drawChart() {
 }
 
 /* ---------- UI ---------- */
+function fetSummaryText(timing) {
+  const dutyText = timing.period > 0 ? `${+(timing.duty.toPrecision(4))}%` : '—';
+  return `fsw = ${formatSI(timing.fsw, 'Hz')}、D = ${dutyText}、周期 = ${formatSI(timing.period, 's')}`;
+}
+
+function fetSummary(timing) {
+  return `<div class="fet-summary">${fetSummaryText(timing)}</div>`;
+}
+
+function fetControlsHtml() {
+  const fet = state.fet;
+  const timing = fetTiming();
+  const modeSwitch = '<div class="mode-switch" role="radiogroup" aria-label="FET ゲートの指定方法">'
+    + `<label><input type="radio" name="fetMode" value="freq"${fet.mode === 'time' ? '' : ' checked'}> 周波数・デューティ</label>`
+    + `<label><input type="radio" name="fetMode" value="time"${fet.mode === 'time' ? ' checked' : ''}> ON/OFF 時間</label>`
+    + '</div>';
+
+  const frequencyFields = `<label class="field"><span>周波数</span><input data-fet="fsw" data-scale="1000" type="number" step="any" min="0" inputmode="decimal" value="${+(fet.fsw / 1000).toPrecision(12)}"><em>kHz</em></label>`
+    + `<label class="field"><span>デューティ</span><input data-fet="duty" data-scale="1" type="number" step="any" min="0" max="100" inputmode="decimal" value="${fet.duty}"><em>%</em></label>`;
+
+  const timeFields = `<label class="field"><span>ON 時間</span><input data-fet="ton" data-scale="0.000001" type="number" step="any" min="0" inputmode="decimal" value="${+(fet.ton / 1e-6).toPrecision(12)}"><em>µs</em></label>`
+    + `<label class="field"><span>OFF 時間</span><input data-fet="toff" data-scale="0.000001" type="number" step="any" min="0" inputmode="decimal" value="${+(fet.toff / 1e-6).toPrecision(12)}"><em>µs</em></label>`;
+
+  return modeSwitch
+    + (fet.mode === 'time' ? timeFields : frequencyFields)
+    + fetSummary(timing)
+    + `<label class="field"><span>Ron</span><input data-fet="Ron" data-scale="1" type="number" step="any" min="0" inputmode="decimal" value="${fet.Ron}"><em>Ω</em></label>`
+    + `<label class="field"><span>Roff</span><input data-fet="Roff" data-scale="1000000" type="number" step="any" min="0" inputmode="decimal" value="${fet.Roff / 1e6}"><em>MΩ</em></label>`;
+}
+
+function renderFetControls() {
+  const hasFet = state.elements.some(element => element.kind === 'M');
+  $('fetParams').innerHTML = hasFet ? fetControlsHtml() : '';
+  $('fetCard').hidden = !hasFet;
+}
+
 function buildControls() {
   const elementControls = state.elements.map(element => {
     if (element.kind === 'D') {
@@ -1795,17 +1877,8 @@ function buildControls() {
         : `<label class="field"><span>${initialLabel}(${element.id})</span><input data-initial="${element.id}" type="number" step="any" inputmode="decimal" value="${initial}"><em>${initialUnit}</em></label>`);
   }).join('');
 
-  const hasFet = state.elements.some(element => element.kind === 'M');
-  const fetControls = hasFet ? (
-    `<label class="field"><span>周波数</span><input data-fet="fsw" data-scale="1000" type="number" step="any" min="0" inputmode="decimal" value="${state.fet.fsw / 1000}"><em>kHz</em></label>`
-    + `<label class="field"><span>デューティ</span><input data-fet="duty" data-scale="1" type="number" step="any" min="0" max="100" inputmode="decimal" value="${state.fet.duty}"><em>%</em></label>`
-    + `<label class="field"><span>Ron</span><input data-fet="Ron" data-scale="1" type="number" step="any" min="0" inputmode="decimal" value="${state.fet.Ron}"><em>Ω</em></label>`
-    + `<label class="field"><span>Roff</span><input data-fet="Roff" data-scale="1000000" type="number" step="any" min="0" inputmode="decimal" value="${state.fet.Roff / 1e6}"><em>MΩ</em></label>`
-  ) : '';
-
   $('params').innerHTML = elementControls;
-  $('fetParams').innerHTML = fetControls;
-  $('fetCard').hidden = !hasFet;
+  renderFetControls();
 
   state.signals = [
     { key: 'is', label: 'i(電源)', unit: 'A', axis: 'i' },
@@ -2135,7 +2208,42 @@ document.querySelectorAll('input[name="mode"]').forEach(input => {
   });
 });
 
+function setFetMode(mode) {
+  const fet = state.fet;
+  if (mode === fet.mode) return;
+  if (mode === 'time') {
+    const timing = fetTiming('freq');
+    if (timing.fsw > 0) {
+      fet.ton = timing.ton;
+      fet.toff = timing.toff;
+    } else {
+      fet.ton = FET_DEFAULTS.ton;
+      fet.toff = FET_DEFAULTS.toff;
+    }
+  } else {
+    const timing = fetTiming('time');
+    if (timing.period > 0) {
+      fet.fsw = timing.fsw;
+      fet.duty = timing.duty;
+    } else {
+      fet.fsw = FET_DEFAULTS.fsw;
+      fet.duty = FET_DEFAULTS.duty;
+    }
+  }
+  fet.mode = mode;
+}
+
+function handleFetModeChange(event) {
+  const target = event.target;
+  if (target.name !== 'fetMode' || !target.checked) return;
+  if (target.value === state.fet.mode) return;
+  setFetMode(target.value);
+  renderFetControls();
+  refresh();
+}
+
 function handleParameterInput(event) {
+  if (event.target.type === 'radio') return;
   const data = event.target.dataset;
   if (data.initial !== undefined) {
     state.initial[data.initial] = numberFrom(event.target);
@@ -2146,6 +2254,8 @@ function handleParameterInput(event) {
   } else if (data.fet !== undefined) {
     const scale = +data.scale || 1;
     state.fet[data.fet] = numberFrom(event.target) * scale;
+    const summary = $('fetParams').querySelector('.fet-summary');
+    if (summary) summary.textContent = fetSummaryText(fetTiming());
   } else if (data.value !== undefined) {
     state.values[data.value] = numberFrom(event.target);
   }
@@ -2154,6 +2264,7 @@ function handleParameterInput(event) {
 
 $('params').addEventListener('input', handleParameterInput);
 $('fetParams').addEventListener('input', handleParameterInput);
+$('fetParams').addEventListener('change', handleFetModeChange);
 $('transformerParams').addEventListener('input', handleTransformerInput);
 $('transformerParams').addEventListener('change', handleTransformerChange);
 $('transformerParams').addEventListener('click', handleTransformerClick);

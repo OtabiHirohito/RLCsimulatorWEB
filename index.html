@@ -63,7 +63,8 @@
           <h2>FET スイッチ</h2>
           <button type="button" class="help" aria-label="FET スイッチの設定について" aria-describedby="help-fet">?<span class="help-pop" id="help-fet" role="tooltip">
             <p><b>M</b> は PWM 駆動の FET スイッチです。ON 時は Ron、OFF 時は Roff の抵抗として扱います。</p>
-            <p>スイッチング周波数・デューティ・Ron・Roff を設定できます。ゲートは t=0 の ON から開始し、複数の M は同じ信号で駆動します。</p>
+            <p>ゲートの指定方法は「周波数・デューティ」と「ON/OFF 時間」から選べます。ON/OFF 時間を指定した場合は、周波数とデューティが自動計算されます。Ron・Roff も設定できます。</p>
+            <p>ゲートは t=0 の ON から開始し、複数の M は同じ信号で駆動します。</p>
             <p>ボディダイオードは含みません。必要なら D を追加してください。</p>
           </span></button>
         </div>
