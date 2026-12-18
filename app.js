@@ -66,6 +66,9 @@ const MAX_WINDOW_STEPS = 60000;
 const NON_FET_MAX_WINDOW_STEPS = 12000;
 const SWITCH_STEPS_PER_PERIOD = 100;
 const NEWTON_MAX_ITERATIONS = 60;
+const SETTINGS_FORMAT = 'rlc-simulator-settings';
+const SETTINGS_VERSION = 1;
+const WAVEFORMS = ['step', 'sin', 'fullwave', 'square', 'pulse'];
 
 let nextTransformerUid = 0;
 
@@ -2144,6 +2147,185 @@ function refresh() {
   drawChart();
 }
 
+/* ---------- 設定の保存・読み込み ---------- */
+function setIoMessage(message, isError = false) {
+  const element = $('ioMsg');
+  if (!element) return;
+  element.textContent = message;
+  element.classList.toggle('is-error', isError);
+}
+
+const cloneParameters = parameters => Object.fromEntries(
+  Object.entries(parameters || {}).map(([id, values]) => [id, { ...values }]),
+);
+
+const transformerSettings = transformer => {
+  if (!transformer) return null;
+  const { uid, ...rest } = transformer;
+  return { ...rest };
+};
+
+const settingsNumber = (value, fallback) => {
+  const number = typeof value === 'number' ? value : parseFloat(value);
+  return Number.isFinite(number) ? number : fallback;
+};
+
+const compactNumber = value => (
+  Number.isFinite(value) ? +value.toPrecision(12) : value
+);
+
+function collectSettings() {
+  return {
+    format: SETTINGS_FORMAT,
+    version: SETTINGS_VERSION,
+    savedAt: new Date().toISOString(),
+    mode: state.mode,
+    expressions: {
+      single: $('F').value,
+      primary: $('Fp').value,
+      secondary: $('Fs').value,
+    },
+    source: {
+      waveform: $('wf').value,
+      voltage: $('V').value,
+      frequency: $('fq').value,
+      phase: $('ph').value,
+      duty: $('duty').value,
+    },
+    range: {
+      start: $('t0').value,
+      end: $('tm').value,
+    },
+    values: { ...state.values },
+    initial: { ...state.initial },
+    diode: cloneParameters(state.diode),
+    thermistor: cloneParameters(state.thermistor),
+    fet: {
+      ...state.fet,
+      ton: compactNumber(state.fet.ton),
+      toff: compactNumber(state.fet.toff),
+    },
+    transformers: state.transformers.map(transformerSettings),
+    transformer: transformerSettings(state.transformer),
+    selected: [...state.selected],
+  };
+}
+
+function saveSettings() {
+  try {
+    const blob = new Blob([JSON.stringify(collectSettings(), null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    link.href = url;
+    link.download = 'rlc-settings-' + stamp + '.json';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+    setIoMessage('設定を JSON ファイルとして保存しました');
+  } catch (error) {
+    setIoMessage('設定を保存できませんでした: ' + error.message, true);
+  }
+}
+
+function applySettings(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('設定ファイルの形式が正しくありません');
+  }
+  if (data.format !== undefined && data.format !== SETTINGS_FORMAT) {
+    throw new Error('このアプリの設定ファイルではありません');
+  }
+  if (data.version !== undefined && !(settingsNumber(data.version, 0) <= SETTINGS_VERSION)) {
+    throw new Error('未対応の設定ファイルのバージョンです');
+  }
+
+  const expressions = data.expressions && typeof data.expressions === 'object'
+    ? data.expressions
+    : {};
+  if (typeof expressions.single === 'string') $('F').value = expressions.single;
+  if (typeof expressions.primary === 'string') $('Fp').value = expressions.primary;
+  if (typeof expressions.secondary === 'string') $('Fs').value = expressions.secondary;
+
+  if (data.mode === 'single' || data.mode === 'transformer') {
+    state.mode = data.mode;
+  }
+
+  const source = data.source && typeof data.source === 'object' ? data.source : {};
+  if (WAVEFORMS.includes(source.waveform)) $('wf').value = source.waveform;
+  const sourceFields = { voltage: 'V', frequency: 'fq', phase: 'ph', duty: 'duty' };
+  Object.entries(sourceFields).forEach(([key, id]) => {
+    if (source[key] !== undefined && source[key] !== null) {
+      $(id).value = source[key];
+    }
+  });
+
+  const range = data.range && typeof data.range === 'object' ? data.range : {};
+  if (range.start !== undefined) $('t0').value = range.start;
+  if (range.end !== undefined) $('tm').value = range.end;
+
+  state.values = {};
+  Object.entries(data.values && typeof data.values === 'object' ? data.values : {})
+    .forEach(([id, value]) => {
+      const number = settingsNumber(value, NaN);
+      if (Number.isFinite(number)) state.values[id] = number;
+    });
+
+  state.initial = {};
+  Object.entries(data.initial && typeof data.initial === 'object' ? data.initial : {})
+    .forEach(([id, value]) => {
+      const number = settingsNumber(value, NaN);
+      if (Number.isFinite(number)) state.initial[id] = number;
+    });
+
+  state.diode = {};
+  Object.entries(data.diode && typeof data.diode === 'object' ? data.diode : {})
+    .forEach(([id, parameters]) => {
+      if (parameters && typeof parameters === 'object') {
+        state.diode[id] = { ...DIODE_DEFAULTS, ...parameters };
+      }
+    });
+
+  state.thermistor = {};
+  Object.entries(data.thermistor && typeof data.thermistor === 'object' ? data.thermistor : {})
+    .forEach(([id, parameters]) => {
+      if (parameters && typeof parameters === 'object') {
+        state.thermistor[id] = { ...THERMISTOR_DEFAULTS, ...parameters };
+      }
+    });
+
+  const fet = data.fet && typeof data.fet === 'object' ? data.fet : {};
+  state.fet = {
+    ...FET_DEFAULTS,
+    ...fet,
+    mode: fet.mode === 'time' ? 'time' : 'freq',
+  };
+  ['fsw', 'duty', 'ton', 'toff', 'Ron', 'Roff'].forEach(key => {
+    state.fet[key] = settingsNumber(state.fet[key], FET_DEFAULTS[key]);
+  });
+
+  const readTransformer = transformer => {
+    if (!transformer || typeof transformer !== 'object') return null;
+    if (typeof transformer.a !== 'string' || typeof transformer.b !== 'string') return null;
+    return { ...TRANSFORMER_DEFAULTS, ...transformer, uid: ++nextTransformerUid };
+  };
+
+  state.transformers = Array.isArray(data.transformers)
+    ? data.transformers.map(readTransformer).filter(Boolean)
+    : [];
+  state.transformer = readTransformer(data.transformer);
+
+  if (Array.isArray(data.selected)) {
+    state.selected = new Set(data.selected.filter(key => typeof key === 'string'));
+  }
+
+  state.elementKey = '';
+  updateModeUI();
+  refresh();
+}
+
 /* ---------- イベント ---------- */
 $('pre').innerHTML = PRESETS.map(value => `<button type="button">${value}</button>`).join('')
   + TRANSFORMER_PRESETS.map((preset, index) => (
@@ -2192,6 +2374,25 @@ $('pre').addEventListener('click', event => {
     return;
   }
   applySinglePreset(event.target.textContent);
+});
+
+$('saveBtn').addEventListener('click', saveSettings);
+
+$('loadBtn').addEventListener('click', () => {
+  $('loadFile').click();
+});
+
+$('loadFile').addEventListener('change', async event => {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = '';
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    applySettings(data);
+    setIoMessage('設定を読み込みました: ' + file.name);
+  } catch (error) {
+    setIoMessage('設定を読み込めませんでした: ' + error.message, true);
+  }
 });
 
 document.querySelectorAll('input[name="mode"]').forEach(input => {

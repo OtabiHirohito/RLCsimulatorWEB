@@ -255,6 +255,20 @@ h1 span {
   margin: 2px 0 12px;
 }
 
+.io-btns {
+  margin: 0 0 8px;
+}
+
+.io-msg {
+  min-height: 1.2em;
+  color: var(--mut);
+  font-size: 0.78rem;
+}
+
+.io-msg.is-error {
+  color: var(--danger);
+}
+
 button {
   padding: 5px 10px;
   border: 1px solid var(--bd);
